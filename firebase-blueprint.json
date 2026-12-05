@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile containing authentication, personal identity, and super-app role information.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "User email address", "maxLength": 254 },
+        "displayName": { "type": "string", "description": "User public display name", "maxLength": 150 },
+        "photoURL": { "type": "string", "description": "Profile picture URL" },
+        "phone": { "type": "string", "description": "Contact telephone or WhatsApp number", "maxLength": 30 },
+        "role": {
+          "type": "string",
+          "description": "Super-app access role (admin privileges are managed separately in /admins)",
+          "enum": ["customer", "restaurant", "restaurant_owner", "seller", "rider", "service", "service_provider", "employer", "hotel", "hotel_manager", "printing", "printer"]
+        },
+        "createdAt": { "type": "number", "description": "Epoch timestamp of account registration" }
+      },
+      "required": ["email", "displayName", "role"]
+    },
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "Restaurant and culinary merchant business listing on EABAY.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "UID of restaurant owner", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "name": { "type": "string", "description": "Restaurant establishment name", "maxLength": 150 },
+        "countryCode": { "type": "string", "description": "ISO 2-letter country code" },
+        "status": { "type": "string", "enum": ["APPLICATION_RECEIVED", "UNDER_REVIEW", "APPROVED", "REJECTED", "SUSPENDED"] },
+        "createdAt": { "type": "number", "description": "Creation timestamp" }
+      },
+      "required": ["ownerId", "name", "countryCode", "status"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Retail or grocery merchant listing on EABAY.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "UID of shop owner", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "name": { "type": "string", "description": "Shop name", "maxLength": 150 },
+        "countryCode": { "type": "string", "description": "ISO 2-letter country code" },
+        "status": { "type": "string", "enum": ["APPLICATION_RECEIVED", "UNDER_REVIEW", "APPROVED", "REJECTED", "SUSPENDED"] },
+        "createdAt": { "type": "number", "description": "Creation timestamp" }
+      },
+      "required": ["ownerId", "name", "countryCode", "status"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Restaurant menu item owned by a restaurant.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "description": "Parent restaurant ID", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "name": { "type": "string", "description": "Item name", "maxLength": 200 },
+        "price": { "type": "number", "description": "Unit price" }
+      },
+      "required": ["restaurantId", "name", "price"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Shop or grocery catalog product owned by a shop.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "description": "Parent shop ID", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "name": { "type": "string", "description": "Product name", "maxLength": 200 },
+        "price": { "type": "number", "description": "Unit price" }
+      },
+      "required": ["shopId", "name", "price"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer purchase order for food, groceries, or marketplace goods.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "description": "UID of purchasing customer", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "restaurantId": { "type": "string", "description": "Identifier of the restaurant merchant" },
+        "shopId": { "type": "string", "description": "Identifier of the shop merchant" },
+        "status": { "type": "string", "enum": ["NEW", "ACCEPTED", "PREPARING", "PROCESSING", "READY_FOR_PICKUP", "RIDER_ASSIGNED", "PICKED_UP", "ON_THE_WAY", "DELIVERED", "CANCELLED"] },
+        "paymentStatus": { "type": "string", "enum": ["PENDING", "PAYMENT_REQUIRED", "PENDING_COD", "PAYMENT_SUBMITTED", "PAID", "FAILED", "VERIFIED", "PAYMENT_VERIFIED", "PAYMENT_REJECTED", "REFUND_REQUIRED", "REFUNDED"] },
+        "totalAmount": { "type": "number", "description": "Authoritative order total" },
+        "currency": { "type": "string", "description": "Currency code" },
+        "createdAt": { "type": "number", "description": "Order creation timestamp" }
+      },
+      "required": ["customerId", "status", "totalAmount", "currency"]
+    },
+    "CardOrder": {
+      "title": "CardOrder",
+      "description": "Custom digital or printed card order.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of ordering customer" },
+        "trackingCode": { "type": "string", "description": "Card order tracking code" },
+        "cardType": { "type": "string", "enum": ["DIGITAL_FREE", "PHYSICAL_PRINT"] },
+        "totalAmount": { "type": "number", "description": "Authoritative total" },
+        "currency": { "type": "string", "enum": ["USD", "ZAR"] },
+        "paymentStatus": { "type": "string" }
+      },
+      "required": ["userId", "trackingCode", "cardType", "currency"]
+    },
+    "PackageOrder": {
+      "title": "PackageOrder",
+      "description": "Express courier package delivery record.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "description": "Sender customer UID" },
+        "riderId": { "type": "string", "description": "Assigned courier UID" },
+        "status": { "type": "string", "enum": ["CREATED", "PICKUP_SCHEDULED", "RIDER_ASSIGNED", "PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED", "FAILED"] },
+        "price": { "type": "number", "description": "Delivery price" },
+        "currency": { "type": "string", "description": "Currency" }
+      },
+      "required": ["customerId", "status", "price", "currency"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer rating and review comment.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "customerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["customerId", "rating"]
+    },
+    "Favorite": {
+      "title": "Favorite",
+      "description": "Customer bookmarked merchant or item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["userId", "targetId"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification payload.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "type": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["type"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Server-controlled payment transaction record.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string" },
+        "customerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "gateway": { "type": "string" },
+        "currency": { "type": "string" },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "PENDING_CASH_COLLECTION", "PENDING_MANUAL_VERIFICATION", "SUCCESSFUL", "VERIFICATION_FAILED", "FAILED", "PAYMENT_REQUIRED", "PAYMENT_SUBMITTED", "PAYMENT_VERIFIED", "PAYMENT_REJECTED", "REFUND_REQUIRED", "REFUNDED"] },
+        "reference": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["orderId", "customerId", "currency", "amount", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "User", "description": "User profiles indexed by Firebase Auth UID" },
+    "/restaurants/{restaurantId}": { "schema": "Restaurant", "description": "Culinary merchant listings" },
+    "/shops/{shopId}": { "schema": "Shop", "description": "Retail and grocery shop listings" },
+    "/menuItems/{itemId}": { "schema": "MenuItem", "description": "Restaurant menu items" },
+    "/products/{productId}": { "schema": "Product", "description": "Shop products" },
+    "/orders/{orderId}": { "schema": "Order", "description": "Customer orders and live tracking state" },
+    "/card_orders/{orderId}": { "schema": "CardOrder", "description": "Custom digital/print card orders" },
+    "/packages/{packageId}": { "schema": "PackageOrder", "description": "Courier package deliveries" },
+    "/reviews/{reviewId}": { "schema": "Review", "description": "Ratings and community feedback" },
+    "/favorites/{favoriteId}": { "schema": "Favorite", "description": "User bookmarks and saved entities" },
+    "/notifications/{notificationId}": { "schema": "Notification", "description": "User alerts and notifications" },
+    "/payments/{paymentId}": { "schema": "Payment", "description": "Server-verified payment records" }
+  }
+}

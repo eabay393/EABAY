@@ -1,0 +1,45 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <!-- Dark Squircle Background -->
+    <path
+        android:pathData="M24,0 L96,0 A24,24 0 0,1 120,24 L120,96 A24,24 0 0,1 96,120 L24,120 A24,24 0 0,1 0,96 L0,24 A24,24 0 0,1 24,0 Z"
+        android:fillColor="#0B111D" />
+
+    <!-- SA Azure Blue Arc -->
+    <path
+        android:pathData="M28,88 C42,102 78,102 92,88 C84,84 76,82 60,82 C44,82 34,85 28,88 Z"
+        android:fillColor="#0055D4" />
+
+    <!-- Crimson Flame Sweep -->
+    <path
+        android:pathData="M28,32 C45,16 75,16 92,32 C84,36 74,38 60,38 C46,38 36,36 28,32 Z"
+        android:fillColor="#E31B23" />
+
+    <!-- Golden Solar Highway Ribbon -->
+    <path
+        android:pathData="M24,57 C24,55 36,54 52,54 L84,54 C88,54 92,57 90,61 L86,65 C84,68 80,68 76,68 L38,68 C28,68 24,64 24,57 Z"
+        android:fillColor="#FDB813" />
+
+    <!-- Ethiopian Emerald Vertical Spine -->
+    <path
+        android:pathData="M26,28 C26,25 28,23 31,23 L42,23 C46,23 49,26 49,30 L49,90 C49,94 46,97 42,97 L31,97 C28,97 26,95 26,92 Z"
+        android:fillColor="#00A859" />
+
+    <!-- Top E Wing -->
+    <path
+        android:pathData="M44,23 L84,23 C88,23 91,26 90,30 L88,34 C87,37 84,39 81,39 L46,39 Z"
+        android:fillColor="#00A859" />
+
+    <!-- Speed Delivery Arrow -->
+    <path
+        android:pathData="M72,47 L94,60 L72,73 L78,60 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Center Community Unity Node -->
+    <path
+        android:pathData="M60,60 m-4.5,0 a4.5,4.5 0 1,1 9,0 a4.5,4.5 0 1,1 -9,0"
+        android:fillColor="#FDB813" />
+</vector>

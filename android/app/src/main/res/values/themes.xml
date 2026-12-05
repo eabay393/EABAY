@@ -1,0 +1,13 @@
+<resources>
+    <style name="Theme.Eabay" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/eabay_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/eabay_surface</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">@color/eabay_bg</item>
+    </style>
+
+    <style name="Theme.Eabay.Starting" parent="Theme.Eabay">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
+</resources>

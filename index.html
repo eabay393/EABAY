@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <script>
+      // Browser environment polyfills
+      window.process = window.process || { env: { NODE_ENV: 'development' } };
+      // Ensure window.fetch has both getter and setter to prevent "Cannot set property fetch of #<Window> which has only a getter"
+      (function() {
+        try {
+          if (typeof window === 'undefined') return;
+          var nativeFetch = window.fetch;
+          var currentFetch = typeof nativeFetch === 'function' ? nativeFetch.bind(window) : nativeFetch;
+
+          // 1. Ensure Window.prototype has getter and setter if present
+          if (typeof Window !== 'undefined' && Window.prototype) {
+            try {
+              var protoDesc = Object.getOwnPropertyDescriptor(Window.prototype, 'fetch');
+              if (!protoDesc || protoDesc.configurable) {
+                Object.defineProperty(Window.prototype, 'fetch', {
+                  get: function() { return currentFetch; },
+                  set: function(fn) { currentFetch = fn; },
+                  configurable: true,
+                  enumerable: true
+                });
+              }
+            } catch (e) {}
+          }
+
+          // 2. Ensure window instance has getter and setter
+          try {
+            var winDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
+            if (!winDesc || winDesc.configurable) {
+              Object.defineProperty(window, 'fetch', {
+                get: function() { return currentFetch; },
+                set: function(fn) { currentFetch = fn; },
+                configurable: true,
+                enumerable: true
+              });
+            }
+          } catch (e) {}
+
+          // 3. Ensure globalThis has getter and setter if distinct
+          if (typeof globalThis !== 'undefined' && globalThis !== window) {
+            try {
+              var gtDesc = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+              if (!gtDesc || gtDesc.configurable) {
+                Object.defineProperty(globalThis, 'fetch', {
+                  get: function() { return currentFetch; },
+                  set: function(fn) { currentFetch = fn; },
+                  configurable: true,
+                  enumerable: true
+                });
+              }
+            } catch (e) {}
+          }
+        } catch (err) {}
+      })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>EABAY — The World in Your Hands</title>
+    <meta name="description" content="EABAY: The World in Your Hands. Pan-African on-demand food delivery, marketplace, groceries, and courier platform founded, designed, and developed by Zekeriyas Tameriat Deselagn." />
+    <meta name="author" content="Zekeriyas Tameriat Deselagn" />
+    <meta name="creator" content="Zekeriyas Tameriat Deselagn" />
+    <meta name="publisher" content="EABAY" />
+    <meta name="keywords" content="EABAY, Zekeriyas Tameriat Deselagn, founder, designer, developer, application administrator, super app, African marketplace, food delivery, groceries, courier" />
+    
+    <!-- PWA Web App Manifest & Mobile Capability Tags -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="EABAY" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+
+    <!-- OpenGraph & Twitter Social Cards -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="EABAY" />
+    <meta property="og:title" content="EABAY — The World in Your Hands" />
+    <meta property="og:description" content="Pan-African on-demand marketplace & food delivery. EABAY was founded, designed, and developed by Zekeriyas Tameriat Deselagn." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@eabay12" />
+    <meta name="twitter:creator" content="@eabay12" />
+    <meta name="twitter:title" content="EABAY — The World in Your Hands" />
+    <meta name="twitter:description" content="Pan-African on-demand marketplace & food delivery. EABAY was founded, designed, and developed by Zekeriyas Tameriat Deselagn." />
+
+    <!-- Schema.org Structured Data for Google Search Indexing & Creator Attribution -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "EABAY",
+      "alternateName": "EABAY Super App",
+      "applicationCategory": "ShoppingApplication, FoodAndDrinkApplication",
+      "operatingSystem": "All",
+      "description": "Pan-African on-demand food delivery, groceries, retail marketplace, and courier logistics platform founded, designed, and developed by Zekeriyas Tameriat Deselagn.",
+      "sameAs": [
+        "https://x.com/eabay12",
+        "https://instagram.com/eabay12",
+        "https://tiktok.com/@eabay12",
+        "https://youtube.com/@eabay12",
+        "https://facebook.com/eabay12",
+        "https://t.me/eabay12",
+        "https://linkedin.com/company/eabay12"
+      ],
+      "creator": {
+        "@type": "Person",
+        "name": "Zekeriyas Tameriat Deselagn",
+        "jobTitle": "Founder, Designer, Developer, and Application Administrator",
+        "sameAs": [
+          "https://x.com/eabay12",
+          "https://instagram.com/eabay12",
+          "https://tiktok.com/@eabay12",
+          "https://youtube.com/@eabay12",
+          "https://facebook.com/eabay12",
+          "https://t.me/eabay12",
+          "https://linkedin.com/company/eabay12"
+        ]
+      },
+      "founder": {
+        "@type": "Person",
+        "name": "Zekeriyas Tameriat Deselagn",
+        "jobTitle": "Founder, Designer, Developer, and Application Administrator",
+        "sameAs": [
+          "https://x.com/eabay12",
+          "https://instagram.com/eabay12",
+          "https://tiktok.com/@eabay12",
+          "https://youtube.com/@eabay12",
+          "https://facebook.com/eabay12",
+          "https://t.me/eabay12",
+          "https://linkedin.com/company/eabay12"
+        ]
+      }
+    }
+    </script>
+    
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Ethiopic:wght@300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600;1,700&family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

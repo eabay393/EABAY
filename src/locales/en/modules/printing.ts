@@ -1,0 +1,20 @@
+export const printingEn: Record<string, string> = {
+  'printing.title': 'Printing Services',
+  'printing.uploadDocument': 'Upload Document',
+  'printing.a4': 'A4',
+  'printing.a3': 'A3',
+  'printing.bw': 'Black & White',
+  'printing.colour': 'Colour',
+  'printing.copies': 'Copies',
+  'printing.singleSided': 'Single-sided',
+  'printing.doubleSided': 'Double-sided',
+  'printing.binding': 'Binding',
+  'printing.lamination': 'Lamination',
+  'printing.pickup': 'Pickup',
+  'printing.delivery': 'Delivery',
+  'printing.printOrder': 'Print Order',
+  'printing.readyForPickup': 'Ready for Pickup',
+  'printing.processing': 'Processing',
+  'printing.paperType': 'Paper Type',
+  'printing.pageCount': 'Page Count'
+};

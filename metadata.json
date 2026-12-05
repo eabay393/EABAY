@@ -1,0 +1,11 @@
+{
+  "name": " EABAY",
+  "description": "EABAY is a multipurpose platform designed to connect people, businesses, and communities across all 54 African countries and worldwide. It brings together shopping, food delivery, local and cross-border deliveries, education, and a wide range of everyday services in one place. Service availability varies by country and provider.",
+  "requestFramePermissions": [
+    "geolocation",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

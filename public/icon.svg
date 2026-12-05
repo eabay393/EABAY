@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a0a0a" />
+      <stop offset="50%" stop-color="#171717" />
+      <stop offset="100%" stop-color="#0a0a0a" />
+    </linearGradient>
+    <linearGradient id="goldBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#ef4444" />
+    </linearGradient>
+    <clipPath id="circleClip">
+      <circle cx="256" cy="256" r="200" />
+    </clipPath>
+    <clipPath id="leftHalfClip">
+      <rect x="56" y="56" width="194" height="400" />
+    </clipPath>
+    <clipPath id="rightHalfClip">
+      <rect x="262" y="56" width="194" height="400" />
+    </clipPath>
+  </defs>
+
+  <!-- App Icon Background with Rounded Squircle -->
+  <rect width="512" height="512" rx="115" fill="url(#bgGrad)" />
+  <rect x="8" y="8" width="496" height="496" rx="107" fill="none" stroke="url(#goldBorder)" stroke-width="8" stroke-opacity="0.8" />
+
+  <!-- Dual Flag Emblem Center -->
+  <g clipPath="url(#circleClip)">
+    <!-- Left: Ethiopia 🇪🇹 -->
+    <g clipPath="url(#leftHalfClip)">
+      <rect x="56" y="56" width="200" height="133.3" fill="#078930" />
+      <rect x="56" y="189.3" width="200" height="133.3" fill="#FCDD09" />
+      <rect x="56" y="322.6" width="200" height="133.4" fill="#DA121A" />
+      <circle cx="180" cy="256" r="60" fill="#0F47AF" />
+      <polygon points="180,210 195,245 228,245 201,265 210,298 180,278 150,298 159,265 132,245 165,245" fill="#FCDD09" />
+    </g>
+
+    <!-- Center Divider -->
+    <line x1="256" y1="56" x2="256" y2="456" stroke="#171717" stroke-width="12" />
+
+    <!-- Right: South Africa 🇿🇦 -->
+    <g clipPath="url(#rightHalfClip)">
+      <rect x="256" y="56" width="200" height="200" fill="#E03C31" />
+      <rect x="256" y="256" width="200" height="200" fill="#001489" />
+      <!-- White Borders -->
+      <polygon points="256,56 380,256 256,456 300,456 415,256 300,56" fill="#FFFFFF" />
+      <polygon points="256,130 330,256 256,382" fill="#FFFFFF" />
+      <!-- Green Y Band -->
+      <polygon points="256,56 360,256 256,456 288,456 395,256 288,56" fill="#007749" />
+      <rect x="360" y="206" width="96" height="100" fill="#007749" />
+      <!-- Gold & Black Triangle -->
+      <polygon points="256,160 310,256 256,352" fill="#FFB81C" />
+      <polygon points="256,185 295,256 256,327" fill="#000000" />
+    </g>
+  </g>
+
+  <!-- Glowing Emblem Ring -->
+  <circle cx="256" cy="256" r="206" fill="none" stroke="#f59e0b" stroke-width="8" stroke-opacity="0.9" />
+  <circle cx="256" cy="256" r="212" fill="none" stroke="#10b981" stroke-width="3" stroke-opacity="0.6" />
+</svg>

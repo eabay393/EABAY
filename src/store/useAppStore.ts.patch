@@ -1,0 +1,32 @@
+--- src/store/useAppStore.ts
++++ src/store/useAppStore.ts
+@@ -1,6 +1,6 @@
+ import { create } from 'zustand';
+-import { UserProfile, LocationData, CartItem, Order, OrderStatus } from '../types';
++import { UserProfile, LocationData, CartItem, Order, OrderStatus, PackageOrder, PackageStatus } from '../types';
+ 
+ interface AppState {
+   user: UserProfile | null;
+@@ -32,6 +32,10 @@
+   orders: Order[];
+   addOrder: (order: Order) => void;
+   updateOrderStatus: (id: string, status: OrderStatus) => void;
++
++  packages: PackageOrder[];
++  addPackage: (pkg: PackageOrder) => void;
++  updatePackageStatus: (id: string, status: PackageStatus) => void;
+ }
+ 
+ export const useAppStore = create<AppState>((set) => ({
+@@ -87,5 +91,10 @@
+   addOrder: (order) => set((state) => ({ orders: [order, ...state.orders] })),
+   updateOrderStatus: (id, status) => set((state) => ({
+     orders: state.orders.map(o => o.id === id ? { ...o, status } : o)
++  })),
++
++  packages: [],
++  addPackage: (pkg) => set((state) => ({ packages: [pkg, ...state.packages] })),
++  updatePackageStatus: (id, status) => set((state) => ({
++    packages: state.packages.map(p => p.id === id ? { ...p, status } : p)
+   }))
+ }));
