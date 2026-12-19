@@ -2,6 +2,7 @@ package com.eabay.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -33,13 +33,23 @@ fun OrderTrackingScreen(
 ) {
     val context = LocalContext.current
 
+    val activeStepIndex = when (order.status) {
+        OrderStatus.ORDER_PLACED -> 0
+        OrderStatus.PAYMENT_SUBMITTED -> 1
+        OrderStatus.RESTAURANT_CONFIRMED, OrderStatus.PREPARING -> 2
+        OrderStatus.READY_FOR_PICKUP, OrderStatus.RIDER_ASSIGNED -> 3
+        OrderStatus.PICKED_UP, OrderStatus.ON_THE_WAY -> 4
+        OrderStatus.DELIVERED -> 5
+        OrderStatus.CANCELLED -> -1
+    }
+
     val milestones = listOf(
         "Order Placed" to "Your order has been recorded",
-        "Payment Verification" to "Restaurant is confirming payment reference",
-        "Kitchen Preparing" to "Food is sizzling on the stove",
-        "Ready for Pickup" to "Packed in thermal courier bag",
-        "Driver En Route" to "Sipho is delivering to your address",
-        "Delivered" to "Enjoy your authentic Habesha meal!"
+        "Payment Verification" to "Kitchen is confirming your direct payment slip/reference",
+        "Kitchen Preparing" to "Food is being freshly prepared",
+        "Ready for Pickup" to "Packed for courier pickup",
+        "Driver En Route" to (order.driverName?.let { "$it is delivering to your address" } ?: "Courier is delivering to your address"),
+        "Delivered" to "Enjoy your meal!"
     )
 
     LazyColumn(
@@ -68,7 +78,7 @@ fun OrderTrackingScreen(
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = EabayNavy),
+                colors = CardDefaults.cardColors(containerColor = if (order.status == OrderStatus.CANCELLED) EabayCrimson else EabayNavy),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -78,8 +88,20 @@ fun OrderTrackingScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("ESTIMATED ARRIVAL", color = EabayGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Text(order.estimatedTimeMinutes, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                            Text(
+                                if (order.status == OrderStatus.CANCELLED) "ORDER STATUS" else "ESTIMATED ARRIVAL",
+                                color = EabayGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                if (order.status == OrderStatus.CANCELLED) "CANCELLED"
+                                else if (order.status == OrderStatus.DELIVERED) "DELIVERED"
+                                else order.estimatedTimeMinutes,
+                                color = Color.White,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Black
+                            )
                         }
                         Surface(
                             color = Color.White.copy(alpha = 0.15f),
@@ -105,7 +127,7 @@ fun OrderTrackingScreen(
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder),
+                border = BorderStroke(1.dp, EabayBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -113,15 +135,16 @@ fun OrderTrackingScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     milestones.forEachIndexed { idx, (title, desc) ->
+                        val isCompleted = idx <= activeStepIndex
                         Row(modifier = Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(if (idx <= 2) EabayGreen else EabayBorder),
+                                    .background(if (isCompleted) EabayGreen else EabayBorder),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (idx <= 2) {
+                                if (isCompleted) {
                                     Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                                 } else {
                                     Text("${idx + 1}", fontSize = 11.sp, color = EabayTextSecondary)
@@ -129,7 +152,7 @@ fun OrderTrackingScreen(
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
-                                Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (idx <= 2) EabayTextPrimary else EabayTextSecondary)
+                                Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (isCompleted) EabayTextPrimary else EabayTextSecondary)
                                 Text(desc, fontSize = 11.sp, color = EabayTextSecondary)
                             }
                         }
@@ -139,12 +162,14 @@ fun OrderTrackingScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // Driver / Rider Card
+        // Courier / Merchant Contact Card
         item {
+            val contactPhone = order.driverPhone ?: order.restaurantWhatsapp
+            val cleanWhatsapp = contactPhone.replace("[^0-9]".toRegex(), "")
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder),
+                border = BorderStroke(1.dp, EabayBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -152,16 +177,30 @@ fun OrderTrackingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("Assigned Driver", fontSize = 10.sp, color = EabayTextSecondary, fontWeight = FontWeight.Bold)
-                        Text("Sipho M. (Honda ACE 125)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = EabayTextPrimary)
-                        Text("Rating: 4.9 ★ • 820 Deliveries", fontSize = 11.sp, color = EabayGreen)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (order.driverName != null) "Assigned Courier" else "Kitchen & Dispatch Support",
+                            fontSize = 10.sp,
+                            color = EabayTextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            order.driverName?.let { "$it${order.driverVehicle?.let { v -> " ($v)" } ?: ""}" }
+                                ?: "Assigning nearby courier...",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = EabayTextPrimary
+                        )
+                        Text("Status: ${order.status.name.replace("_", " ")}", fontSize = 11.sp, color = EabayGreen)
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/27732154120?text=Hello%20Sipho,%20regarding%20EABAY%20order%20#${order.orderNumber}"))
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://wa.me/$cleanWhatsapp?text=${Uri.encode("Hello, regarding EABAY order #${order.orderNumber}")}")
+                                )
                                 context.startActivity(intent)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
@@ -173,8 +212,7 @@ fun OrderTrackingScreen(
 
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:+27732154120"))
-                                context.startActivity(intent)
+                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$contactPhone")))
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)

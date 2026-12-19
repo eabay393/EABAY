@@ -6,17 +6,20 @@ import { signOut } from 'firebase/auth';
 import { 
   Camera, MapPin, Store, Clock, Truck, Save, ArrowRight, 
   Upload, LogOut, QrCode, Package, Sparkles, CheckCircle2, 
-  Layers, ExternalLink, ShieldCheck
+  Layers, ExternalLink, ShieldCheck, AlertCircle
 } from 'lucide-react';
 import { InventoryQRScanner } from '../../components/merchant/InventoryQRScanner';
+import { formatFirebaseAuthError, upsertFirebaseUserProfile } from '../../lib/authHelpers';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 export const BusinessSetupView: React.FC = () => {
   const { user, setUser, setActiveTab, restaurants, menuItems } = useAppStore();
   const [loading, setLoading] = useState(false);
   const [activeSetupTab, setActiveSetupTab] = useState<'profile' | 'qr_inventory'>('profile');
   const [linkedCountNotice, setLinkedCountNotice] = useState<string>('');
+  const [setupFeedback, setSetupFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const currentRestaurant = restaurants.find(r => r.ownerId === user?.uid) || restaurants[0];
+  const currentRestaurant = user?.uid ? restaurants.find(r => r.ownerId === user.uid) : undefined;
   const storeItems = menuItems.filter(m => m.restaurantId === currentRestaurant?.id);
   const linkedItemsCount = storeItems.filter(i => i.isInventoryLinked).length;
   
@@ -49,29 +52,46 @@ export const BusinessSetupView: React.FC = () => {
     }
   };
 
-  const handleLogout = () => {
-    if (window.confirm("Are you sure you want to sign out?")) {
-      signOut(auth);
+  const handleLogout = async () => {
+    const confirmed = await confirmUserAction({
+      title: 'Sign Out',
+      message: 'Are you sure you want to sign out?',
+      confirmLabel: 'Sign Out',
+      destructive: true,
+    });
+    if (confirmed) {
+      await signOut(auth);
       setActiveTab('home');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    setSetupFeedback(null);
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser || !user) {
+      setSetupFeedback({ type: 'error', message: 'Please sign in with an active Firebase account before saving business settings.' });
+      return;
+    }
     setLoading(true);
     try {
-      const docRef = doc(db, 'users', user.uid);
-      await setDoc(docRef, {
-        ...formData,
+      const updatedUser = await upsertFirebaseUserProfile(firebaseUser, {
+        displayName: formData.businessName || user.displayName,
+        businessName: formData.businessName,
+        phone: formData.phone,
         status: 'APPROVED',
-        profileCompleted: true
-      }, { merge: true });
+        profileCompleted: true,
+      });
 
       if (user.role === 'restaurant' && currentRestaurant) {
         await setDoc(doc(db, 'restaurants', currentRestaurant.id), {
-          ...formData,
+          ownerId: firebaseUser.uid,
           name: formData.businessName || currentRestaurant.name,
+          description: formData.description,
+          phone: formData.phone,
+          whatsapp: formData.whatsapp,
+          country: formData.country,
+          city: formData.city,
           openingHours: formData.openingHours,
           deliveryFee: Number(formData.deliveryFee),
           minOrder: Number(formData.minimumOrder),
@@ -83,12 +103,12 @@ export const BusinessSetupView: React.FC = () => {
         }, { merge: true });
       }
 
-      setUser({ ...user, status: 'APPROVED', profileCompleted: true, businessName: formData.businessName });
-      alert('Business setup saved successfully! Opening business dashboard...');
-      setActiveTab('business_dashboard');
-    } catch (err) {
+      setUser(updatedUser);
+      setSetupFeedback({ type: 'success', message: 'Business setup saved to Firestore! Opening business dashboard...' });
+      setTimeout(() => setActiveTab('business_dashboard'), 600);
+    } catch (err: any) {
       console.error('Error saving business profile to Firestore:', err);
-      alert('Failed to save setup. Please retry.');
+      setSetupFeedback({ type: 'error', message: formatFirebaseAuthError(err) });
     } finally {
       setLoading(false);
     }
@@ -208,6 +228,22 @@ export const BusinessSetupView: React.FC = () => {
             {/* Profile Setup Form */}
             <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
               <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-8">
+                {setupFeedback && (
+                  <div
+                    className={`p-4 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+                      setupFeedback.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {setupFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{setupFeedback.message}</span>
+                  </div>
+                )}
                 
                 {/* Branding Section */}
                 <div className="space-y-4">

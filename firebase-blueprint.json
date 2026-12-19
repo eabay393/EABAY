@@ -18,6 +18,30 @@
       },
       "required": ["email", "displayName", "role"]
     },
+    "PrivateUserPII": {
+      "title": "PrivateUserPII",
+      "description": "Isolated PII subcollection document (/users/{userId}/private/info) strictly readable and writable only by the owner or verified admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "country": { "type": "string", "maxLength": 100 },
+        "region": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "number" }
+      }
+    },
+    "PublicUserCard": {
+      "title": "PublicUserCard",
+      "description": "Non-sensitive public profile display snippet (/users/{userId}/public/card).",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 150 },
+        "photoURL": { "type": "string", "maxLength": 2048 }
+      }
+    },
     "Restaurant": {
       "title": "Restaurant",
       "description": "Restaurant and culinary merchant business listing on EABAY.",
@@ -164,20 +188,87 @@
         "createdAt": { "type": "number" }
       },
       "required": ["orderId", "customerId", "currency", "amount", "status"]
+    },
+    "StorageFileReference": {
+      "title": "StorageFileReference",
+      "description": "Persistent Firestore metadata reference for a file stored in Supabase Storage.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "bucket": { "type": "string", "enum": ["product-images", "restaurant-images", "business-banners", "profile-images", "application-media", "private-documents", "payment-receipts", "verification-documents", "printing-files"] },
+        "objectPath": { "type": "string", "maxLength": 512 },
+        "filename": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "sizeBytes": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "isPrivate": { "type": "boolean" },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "publicUrl": { "type": "string", "maxLength": 1024 },
+        "status": { "type": "string", "enum": ["ACTIVE", "REPLACED", "DELETED"] },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["ownerId", "bucket", "objectPath", "filename", "mimeType", "sizeBytes", "isPrivate", "status", "createdAt"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Registered language instructor profile for E-Digital Language School.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "fullName": { "type": "string", "maxLength": 150 },
+        "title": { "type": "string", "maxLength": 150 },
+        "bio": { "type": "string", "maxLength": 2000 },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["userId", "fullName"]
+    },
+    "TeacherReview": {
+      "title": "TeacherReview",
+      "description": "Student rating and review for a language instructor.",
+      "type": "object",
+      "properties": {
+        "teacherId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "studentName": { "type": "string", "maxLength": 150 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["teacherId", "studentId", "rating"]
+    },
+    "MenuCategory": {
+      "title": "MenuCategory",
+      "description": "Menu section owned by a restaurant.",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["restaurantId", "name"]
     }
   },
   "firestore": {
     "/users/{userId}": { "schema": "User", "description": "User profiles indexed by Firebase Auth UID" },
+    "/users/{userId}/private/{docId}": { "schema": "PrivateUserPII", "description": "Strict owner-only PII subcollection (phone, WhatsApp, address, email)" },
+    "/users/{userId}/public/{docId}": { "schema": "PublicUserCard", "description": "Public non-PII user display snippet" },
     "/restaurants/{restaurantId}": { "schema": "Restaurant", "description": "Culinary merchant listings" },
     "/shops/{shopId}": { "schema": "Shop", "description": "Retail and grocery shop listings" },
+    "/menuCategories/{categoryId}": { "schema": "MenuCategory", "description": "Restaurant menu categories" },
     "/menuItems/{itemId}": { "schema": "MenuItem", "description": "Restaurant menu items" },
     "/products/{productId}": { "schema": "Product", "description": "Shop products" },
     "/orders/{orderId}": { "schema": "Order", "description": "Customer orders and live tracking state" },
     "/card_orders/{orderId}": { "schema": "CardOrder", "description": "Custom digital/print card orders" },
     "/packages/{packageId}": { "schema": "PackageOrder", "description": "Courier package deliveries" },
     "/reviews/{reviewId}": { "schema": "Review", "description": "Ratings and community feedback" },
+    "/teachers/{teacherId}": { "schema": "Teacher", "description": "Language tutors and faculty" },
+    "/teacher_reviews/{reviewId}": { "schema": "TeacherReview", "description": "Paginated student reviews for teachers" },
     "/favorites/{favoriteId}": { "schema": "Favorite", "description": "User bookmarks and saved entities" },
     "/notifications/{notificationId}": { "schema": "Notification", "description": "User alerts and notifications" },
-    "/payments/{paymentId}": { "schema": "Payment", "description": "Server-verified payment records" }
+    "/payments/{paymentId}": { "schema": "Payment", "description": "Server-verified payment records" },
+    "/storage_files/{fileId}": { "schema": "StorageFileReference", "description": "Persistent Supabase Storage file metadata and quota tracking references" }
   }
 }

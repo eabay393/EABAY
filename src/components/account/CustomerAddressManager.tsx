@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { CustomerAddress, LocationData, AppCountryConfig } from '../../types';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface AddressFormData {
   label: 'HOME' | 'WORK' | 'OTHER';
@@ -94,8 +95,14 @@ export const CustomerAddressManager: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm('Are you sure you want to delete this delivery address?')) {
+  const handleDelete = async (id: string) => {
+    const confirmed = await confirmUserAction({
+      title: 'Delete Delivery Address',
+      message: 'Are you sure you want to delete this delivery address?',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (confirmed) {
       deleteCustomerAddress(id);
       setSuccessMsg('Address deleted successfully.');
       setTimeout(() => setSuccessMsg(null), 3000);

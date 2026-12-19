@@ -62,10 +62,8 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
   const [couponMessage, setCouponMessage] = useState<string | null>(null);
 
   // Payment Options
-  const [paymentMethod, setPaymentMethod] = useState<HotelPaymentMethod>('CARD');
-  const [cardNumber, setCardNumber] = useState('•••• •••• •••• 4242');
-  const [cardExpiry, setCardExpiry] = useState('12/28');
-  const [cardCvv, setCardCvv] = useState('•••');
+  const [paymentMethod, setPaymentMethod] = useState<HotelPaymentMethod>('BANK_TRANSFER');
+  const [paymentReferenceInput, setPaymentReferenceInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [completedBooking, setCompletedBooking] = useState<HotelBooking | null>(null);
 
@@ -132,9 +130,16 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
         totalAmount: pricing.totalAmount,
         currency: hotel.settings?.currency || 'USD',
         status: (isAutoConfirm ? 'CONFIRMED' : 'PENDING') as HotelBookingStatus,
-        paymentStatus: (paymentMethod === 'CARD' ? 'PAYMENT_VERIFIED' : 'PAYMENT_REQUIRED') as HotelPaymentStatus,
+        paymentStatus: (
+          (paymentMethod === 'BANK_TRANSFER' || paymentMethod === 'TELEBIRR') && paymentReferenceInput.trim()
+            ? 'PAYMENT_SUBMITTED'
+            : 'PAYMENT_REQUIRED'
+        ) as HotelPaymentStatus,
         paymentMethod,
-        paymentReference: paymentMethod === 'BANK_TRANSFER' ? `REF-TX-${Math.floor(Math.random() * 900000 + 100000)}` : undefined,
+        paymentReference:
+          paymentMethod === 'BANK_TRANSFER' || paymentMethod === 'TELEBIRR'
+            ? (paymentReferenceInput.trim() || `REF-TX-${Math.floor(Math.random() * 900000 + 100000)}`)
+            : undefined,
         specialRequests: specialRequests.trim() || undefined,
         cancellationPolicy: room.cancellationPolicy || hotel.settings?.defaultCancellationPolicy || 'Free cancellation up to 48 hours before check-in',
         cancellationDeadline: Date.now() + 86400000 * 2,
@@ -405,29 +410,22 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
 
               {/* Payment Methods */}
               <div className="space-y-3">
-                <h4 className="font-black text-slate-900 text-sm">Select Payment Option</h4>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <h4 className="font-black text-slate-900 text-sm">Select Payment Option</h4>
+                  <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full self-start sm:self-auto">
+                    Direct Property Transfer &amp; Front Desk Active
+                  </span>
+                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('CARD')}
-                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 ${
-                      paymentMethod === 'CARD'
-                        ? 'bg-blue-50 border-blue-400 text-blue-950 shadow-sm'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <CreditCard className="w-5 h-5 text-blue-600" />
-                    <div>
-                      <strong className="block font-black">Credit / Debit Card</strong>
-                      <span className="text-[11px] text-slate-500">Instant confirmation & verified status</span>
-                    </div>
-                  </button>
+                <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl text-[11px] text-slate-600 font-medium">
+                  Pay directly to {hotel.name} via bank transfer, mobile money transfer, or pay at the front desk. Automated online card billing opens post-launch.
+                </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('BANK_TRANSFER')}
-                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 ${
+                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 cursor-pointer ${
                       paymentMethod === 'BANK_TRANSFER'
                         ? 'bg-blue-50 border-blue-400 text-blue-950 shadow-sm'
                         : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -435,15 +433,31 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
                   >
                     <Building className="w-5 h-5 text-emerald-600" />
                     <div>
-                      <strong className="block font-black">Direct Bank Wire / EFT</strong>
-                      <span className="text-[11px] text-slate-500">Wire to hotel account with booking ref</span>
+                      <strong className="block font-black">Direct Bank / EFT</strong>
+                      <span className="text-[11px] text-slate-500">Transfer directly to {hotel.name}</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('TELEBIRR')}
+                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 cursor-pointer ${
+                      paymentMethod === 'TELEBIRR'
+                        ? 'bg-blue-50 border-blue-400 text-blue-950 shadow-sm'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Sparkles className="w-5 h-5 text-purple-600" />
+                    <div>
+                      <strong className="block font-black">Mobile Money Transfer</strong>
+                      <span className="text-[11px] text-slate-500">Telebirr / CBE Birr / M-Pesa / MoMo</span>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('PAY_AT_HOTEL')}
-                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 ${
+                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 cursor-pointer ${
                       paymentMethod === 'PAY_AT_HOTEL'
                         ? 'bg-blue-50 border-blue-400 text-blue-950 shadow-sm'
                         : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -455,78 +469,44 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
                       <span className="text-[11px] text-slate-500">Settle cash or card on arrival</span>
                     </div>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('TELEBIRR')}
-                    className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between h-28 ${
-                      paymentMethod === 'TELEBIRR'
-                        ? 'bg-blue-50 border-blue-400 text-blue-950 shadow-sm'
-                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <Sparkles className="w-5 h-5 text-purple-600" />
-                    <div>
-                      <strong className="block font-black">Mobile Regional Payment</strong>
-                      <span className="text-[11px] text-slate-500">Telebirr / CBE / PayFast</span>
-                    </div>
-                  </button>
                 </div>
               </div>
 
               {/* Method Specific Details */}
-              {paymentMethod === 'CARD' && (
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 space-y-3 text-xs">
-                  <div className="flex items-center gap-2 text-slate-600 mb-1">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <span className="font-bold">256-Bit SSL Encrypted Card Processing</span>
-                  </div>
+              {(paymentMethod === 'BANK_TRANSFER' || paymentMethod === 'TELEBIRR') && (
+                <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3 text-xs text-emerald-950">
+                  <strong className="block font-black">
+                    {paymentMethod === 'TELEBIRR'
+                      ? `${hotel.name} Mobile Money Transfer Instructions:`
+                      : `${hotel.name} Direct Banking Instructions:`}
+                  </strong>
+                  {hotel.paymentSettings?.bankTransferDetails?.accountNumber ? (
+                    <div className="space-y-1 font-mono text-[11px] bg-white/80 p-3 rounded-xl border border-emerald-200/70">
+                      <div>Bank / Provider: <strong>{hotel.paymentSettings.bankTransferDetails.bankName || 'Direct Property Account'}</strong></div>
+                      <div>Account Name: <strong>{hotel.paymentSettings.bankTransferDetails.accountName || hotel.name}</strong></div>
+                      <div>Account / Mobile No: <strong>{hotel.paymentSettings.bankTransferDetails.accountNumber}</strong></div>
+                      {hotel.paymentSettings.bankTransferDetails.branch && (
+                        <div>Branch Code: <strong>{hotel.paymentSettings.bankTransferDetails.branch}</strong></div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-emerald-900 leading-relaxed">
+                      Confirm {hotel.name}&apos;s direct transfer number via reception phone{' '}
+                      <strong>{hotel.contactDetails?.phone || hotel.contactDetails?.whatsapp || hotel.contactDetails?.email || 'listed on your voucher'}</strong>. A unique booking reference will also be generated below.
+                    </p>
+                  )}
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Card Number</label>
+                    <label className="block font-bold text-emerald-950 mb-1">
+                      Transfer Reference / Transaction ID (Optional if paying after booking)
+                    </label>
                     <input
                       type="text"
-                      value={cardNumber}
-                      onChange={(e) => setCardNumber(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono bg-white outline-none"
+                      value={paymentReferenceInput}
+                      onChange={(e) => setPaymentReferenceInput(e.target.value)}
+                      placeholder="e.g. EFT-92831 or Mobile Money Txn ID"
+                      className="w-full px-3 py-2 border border-emerald-300 rounded-xl font-mono bg-white text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Expires</label>
-                      <input
-                        type="text"
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono bg-white outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">CVV / CVC</label>
-                      <input
-                        type="password"
-                        maxLength={4}
-                        value={cardCvv}
-                        onChange={(e) => setCardCvv(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono bg-white outline-none"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {paymentMethod === 'BANK_TRANSFER' && (
-                <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2 text-xs text-emerald-950">
-                  <strong className="block font-black">Hotel Banking Instructions:</strong>
-                  <div className="space-y-1 font-mono text-[11px]">
-                    <div>Bank: <strong>Standard Commercial Bank</strong></div>
-                    <div>Account Name: <strong>{hotel.name} Stays Ltd</strong></div>
-                    <div>Account No: <strong>8829-0019-3382</strong></div>
-                    <div>Branch Code: <strong>051001</strong></div>
-                    <div>Swift Code: <strong>SCBLZAJJ</strong></div>
-                  </div>
-                  <p className="text-[10px] text-emerald-800 mt-2">
-                    A unique payment reference will be generated for your reservation receipt.
-                  </p>
                 </div>
               )}
 

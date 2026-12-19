@@ -183,7 +183,7 @@ export const ComplianceAndDisputesView: React.FC = () => {
                 </div>
                 <h3 className="text-base font-black text-slate-900">Direct Local Payments & Transparency</h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Customers can pay using direct sovereign local rails: telebirr and CBE Birr in Ethiopia, Ozow Instant EFT and cards in South Africa, M-Pesa in Kenya, or verified Cash On Delivery. No hidden card surcharges or undisclosed platform markups are ever permitted.
+                  Customers can pay using direct sovereign local rails: telebirr and CBE Birr in Ethiopia, Direct EFT and FNB eWallet in South Africa, M-Pesa in Kenya, or verified Cash On Delivery. No hidden card surcharges or undisclosed platform markups are ever permitted.
                 </p>
                 <div className="text-[11px] font-bold text-emerald-700 bg-emerald-50 p-2.5 rounded-xl border border-emerald-100">
                   ✓ Instant bank reference verification protects both buyer and merchant against payment discrepancies.

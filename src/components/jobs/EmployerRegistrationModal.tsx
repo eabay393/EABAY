@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { EmployerProfile } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 interface EmployerRegistrationModalProps {
   onClose: () => void;
@@ -28,29 +29,55 @@ export const EmployerRegistrationModal: React.FC<EmployerRegistrationModalProps>
   const [industry, setIndustry] = useState('Technology & Digital Media');
   const [companySize, setCompanySize] = useState('11-50');
   const [description, setDescription] = useState('');
+  const [licenseFile, setLicenseFile] = useState<File | null>(null);
   const [licenseFileName, setLicenseFileName] = useState('');
   const [taxId, setTaxId] = useState('');
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
 
   const handleDocumentUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      setLicenseFile(file);
       setLicenseFileName(file.name);
       setErrorMsg(null);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyName.trim() || !contactPerson.trim() || !email.trim() || !city.trim() || !country.trim()) {
       setErrorMsg('Please fill in all mandatory business fields');
       return;
     }
 
+    const empId = `emp-${Date.now()}`;
+    let uploadedDocUrl: string | undefined;
+    let uploadedDocId: string | undefined;
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+
+    if (licenseFile) {
+      const uploadRes = await cloudStorageService.uploadFile(
+        licenseFile,
+        licenseFile.name,
+        'verification_documents',
+        empId
+      );
+      if (!uploadRes.success || !uploadRes.url) {
+        setIsSubmitting(false);
+        setErrorMsg(uploadRes.error || 'Verification document upload failed. Please sign in and retry.');
+        return;
+      }
+      uploadedDocUrl = uploadRes.url;
+      uploadedDocId = uploadRes.fileId;
+    }
+
     const newEmployer: EmployerProfile = {
-      id: `emp-${Date.now()}`,
+      id: empId,
       userId: user?.id || 'emp-user-new',
       companyName: companyName.trim(),
       contactPerson: contactPerson.trim(),
@@ -69,9 +96,10 @@ export const EmployerRegistrationModal: React.FC<EmployerRegistrationModalProps>
       verificationDocuments: licenseFileName
         ? [
             {
-              id: `doc-${Date.now()}`,
+              id: uploadedDocId || `doc-${Date.now()}`,
               type: 'BUSINESS_REGISTRATION',
               fileName: licenseFileName,
+              url: uploadedDocUrl,
               status: 'PENDING',
               uploadedAt: Date.now()
             }
@@ -82,10 +110,11 @@ export const EmployerRegistrationModal: React.FC<EmployerRegistrationModalProps>
     };
 
     registerEmployer(newEmployer);
+    setIsSubmitting(false);
     setIsSuccess(true);
     setTimeout(() => {
       onRegistered(newEmployer);
-    }, 1200);
+    }, 900);
   };
 
   return (
@@ -315,9 +344,10 @@ export const EmployerRegistrationModal: React.FC<EmployerRegistrationModalProps>
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2.5 bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs rounded-xl shadow-md transition-all"
+                  disabled={isSubmitting}
+                  className="px-6 py-2.5 bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs rounded-xl shadow-md transition-all disabled:opacity-50"
                 >
-                  Register as Employer
+                  {isSubmitting ? 'Uploading & Registering...' : 'Register as Employer'}
                 </button>
               </div>
 

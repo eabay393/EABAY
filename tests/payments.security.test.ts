@@ -896,3 +896,639 @@ test('rejects every attempt to enable demo catalog pricing during production che
   }
 });
 
+test('Chapa gateway fails closed without credentials, initializes ETB with safe return_url + webhook, reconciles verify, and validates HMAC webhooks', async () => {
+  const { dir, dbPath } = createTempDbPath();
+  const prevChapaSecret = process.env.CHAPA_SECRET_KEY;
+  const prevChapaWebhookSecret = process.env.CHAPA_WEBHOOK_SECRET;
+  const prevAppUrl = process.env.APP_URL;
+
+  delete process.env.CHAPA_SECRET_KEY;
+  delete process.env.CHAPA_WEBHOOK_SECRET;
+  process.env.APP_URL = 'https://eabay.example.com';
+
+  const store = createPersistentPaymentStore(dbPath);
+
+  const etCatalog: TrustedCatalogLookup = {
+    async getRestaurant(id: string) {
+      if (id !== 'rest-et-1') return null;
+      return {
+        id: 'rest-et-1',
+        name: 'Addis Injera House',
+        countryCode: 'ET',
+        deliveryFee: 50,
+        paymentSettings: { currency: 'ETB' },
+      } as any;
+    },
+    async getShop() {
+      return null;
+    },
+    async getMenuItem(id: string) {
+      if (id !== 'menu-tibs') return null;
+      return {
+        id: 'menu-tibs',
+        restaurantId: 'rest-et-1',
+        name: 'Special Shekla Tibs',
+        price: 450,
+      } as any;
+    },
+    async getProduct() {
+      return null;
+    },
+    async getOrderDoc(_col, orderId) {
+      if (orderId === 'ord-et-1') {
+        return {
+          id: 'ord-et-1',
+          customerId: 'uid-et-buyer',
+          customerEmail: 'abebe@example.com',
+          restaurantId: 'rest-et-1',
+          orderType: 'DELIVERY',
+          orderCategory: 'FOOD',
+          items: [{ itemType: 'MENU_ITEM', quantity: 1, menuItem: { id: 'menu-tibs', price: 1 } }],
+          deliveryAddress: { countryCode: 'ET', city: 'Addis Ababa' },
+          status: 'NEW',
+          paymentStatus: 'PAYMENT_REQUIRED',
+          createdAt: 1700000100,
+        };
+      }
+      if (orderId === 'ord-et-2') {
+        return {
+          id: 'ord-et-2',
+          customerId: 'uid-et-buyer',
+          customerEmail: 'abebe@example.com',
+          restaurantId: 'rest-et-1',
+          orderType: 'DELIVERY',
+          orderCategory: 'FOOD',
+          items: [{ itemType: 'MENU_ITEM', quantity: 2, menuItem: { id: 'menu-tibs', price: 1 } }],
+          deliveryAddress: { countryCode: 'ET', city: 'Addis Ababa' },
+          status: 'NEW',
+          paymentStatus: 'PAYMENT_REQUIRED',
+          createdAt: 1700000200,
+        };
+      }
+      return null;
+    },
+    async getCouponDoc() {
+      return null;
+    },
+  };
+
+  try {
+    // 1. Fails closed with 503 when CHAPA_SECRET_KEY is missing
+    const unconfiguredRes = await initializeProviderPayment(
+      { gateway: 'chapa', orderId: 'ord-et-1', requesterUid: 'uid-et-buyer' },
+      store,
+      { catalog: etCatalog }
+    );
+    assert.equal(unconfiguredRes.httpStatus, 503);
+    assert.equal(unconfiguredRes.body.errorCode, 'PAYMENT_PROVIDER_NOT_CONFIGURED');
+
+    // 2. Configure Chapa credentials (including accidental surrounding quotes to verify sanitizer)
+    process.env.CHAPA_SECRET_KEY = ' "CHASECK_TEST-chapa-unit-secret-123" ';
+    process.env.CHAPA_WEBHOOK_SECRET = 'chapa_whsec_unit_456';
+
+    // 2a. Verify object validation error from Chapa is formatted cleanly
+    const objErrorFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({ status: 'failed', message: { email: ['The email field is invalid.'] } }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    const errRes = await initializeProviderPayment(
+      { gateway: 'chapa', orderId: 'ord-et-1', requesterUid: 'uid-et-buyer' },
+      store,
+      { fetchImpl: objErrorFetch, catalog: etCatalog }
+    );
+    assert.equal(errRes.httpStatus, 502);
+    assert.equal(errRes.body.errorCode, 'PROVIDER_INITIALIZE_FAILED');
+    assert.ok(String(errRes.body.error).includes('The email field is invalid.'));
+
+    // 2b. Verify Chapa initialization rejects untrusted off-origin callbackUrl and builds proper return_url + webhook callback_url
+    let capturedChapaPayload: Record<string, any> | null = null;
+    let capturedAuthHeader = '';
+    const chapaInitFetch: typeof fetch = async (_url, init) => {
+      capturedChapaPayload = JSON.parse(String(init?.body || '{}'));
+      capturedAuthHeader = String((init?.headers as Record<string, string>)?.Authorization || '');
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          data: { checkout_url: 'https://checkout.chapa.co/checkout/payment/test-123' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const initOk = await initializeProviderPayment(
+      {
+        gateway: 'chapa',
+        orderId: 'ord-et-1',
+        requesterUid: 'uid-et-buyer',
+        customerName: 'Abebe Bikila',
+        customerEmail: 'abebe@example.com',
+        customerPhone: '+251911223344',
+        callbackUrl: 'https://evil-phishing.example.net/steal',
+      },
+      store,
+      { fetchImpl: chapaInitFetch, catalog: etCatalog }
+    );
+
+    assert.equal(initOk.httpStatus, 200);
+    assert.equal(initOk.body.gateway, 'chapa');
+    assert.equal(initOk.body.currency, 'ETB');
+    assert.equal(initOk.body.amount, 451.5); // 450 + 0 free delivery promo + 1.50 platformFee
+    assert.equal(initOk.body.authorizationUrl, 'https://checkout.chapa.co/checkout/payment/test-123');
+    assert.equal(capturedAuthHeader, 'Bearer CHASECK_TEST-chapa-unit-secret-123');
+    assert.ok(capturedChapaPayload);
+    assert.equal(capturedChapaPayload!.amount, '451.50');
+    assert.equal(capturedChapaPayload!.currency, 'ETB');
+    assert.equal(capturedChapaPayload!.first_name, 'Abebe');
+    assert.equal(capturedChapaPayload!.last_name, 'Bikila');
+    assert.equal(capturedChapaPayload!.callback_url, 'https://eabay.example.com/api/payments/webhook/chapa');
+    assert.ok(String(capturedChapaPayload!.return_url).startsWith('https://eabay.example.com/checkout/callback?'));
+    assert.ok(!String(capturedChapaPayload!.return_url).includes('evil-phishing'));
+    assert.ok(String(capturedChapaPayload!.return_url).includes(`tx_ref=${encodeURIComponent(initOk.body.reference)}`));
+
+    // 3. Chapa verify rejects wrong currency (USD instead of ETB) and settles when currency & amount match
+    const wrongCurrencyVerify: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          data: { status: 'success', amount: 451.5, currency: 'USD', tx_ref: initOk.body.reference },
+        }),
+        { status: 200 }
+      );
+    const verifyMismatch = await verifyProviderPayment(
+      { reference: initOk.body.reference, requesterUid: 'uid-et-buyer', isAdmin: false },
+      store,
+      wrongCurrencyVerify
+    );
+    assert.equal(verifyMismatch.httpStatus, 400);
+    assert.equal(verifyMismatch.body.errorCode, 'PAYMENT_DETAILS_MISMATCH');
+    assert.equal(await store.isOrderFulfilled('ord-et-1'), false);
+
+    const validVerify: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          data: { status: 'success', amount: 451.5, currency: 'ETB', tx_ref: initOk.body.reference },
+        }),
+        { status: 200 }
+      );
+    const verifyOk = await verifyProviderPayment(
+      { reference: initOk.body.reference, requesterUid: 'uid-et-buyer', isAdmin: false },
+      store,
+      validVerify
+    );
+    assert.equal(verifyOk.httpStatus, 200);
+    assert.equal(verifyOk.body.verified, true);
+    assert.equal(await store.isOrderFulfilled('ord-et-1'), true);
+
+    // 4. Chapa webhook rejects forged signature and settles ord-et-2 via Chapa Verify API cross-check
+    const init2 = await initializeProviderPayment(
+      {
+        gateway: 'chapa',
+        orderId: 'ord-et-2',
+        requesterUid: 'uid-et-buyer',
+        customerName: 'Abebe Bikila',
+      },
+      store,
+      { fetchImpl: chapaInitFetch, catalog: etCatalog }
+    );
+    assert.equal(init2.httpStatus, 200);
+    assert.equal(init2.body.amount, 901.5); // 2 * 450 + 1.50
+
+    const chapaWebhookBody = {
+      tx_ref: init2.body.reference,
+      status: 'success',
+      amount: 901.5,
+      currency: 'ETB',
+      reference: 'AP99887766',
+    };
+    const rawWebhookBuf = Buffer.from(JSON.stringify(chapaWebhookBody), 'utf8');
+
+    const badWebhook = await processVerifiedWebhookEvent(
+      'chapa',
+      { 'x-chapa-signature': 'invalid-hmac' },
+      rawWebhookBuf,
+      chapaWebhookBody,
+      store
+    );
+    assert.equal(badWebhook.httpStatus, 401);
+    assert.equal(await store.isOrderFulfilled('ord-et-2'), false);
+
+    // Test secret-self HMAC style (HMAC-SHA256(secret, secret)) with live Chapa verify API cross-check
+    const secretSelfSig = crypto
+      .createHmac('sha256', 'chapa_whsec_unit_456')
+      .update('chapa_whsec_unit_456')
+      .digest('hex');
+
+    const webhookApiVerifyFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          data: {
+            status: 'success',
+            amount: 901.5,
+            currency: 'ETB',
+            tx_ref: init2.body.reference,
+            reference: 'AP99887766',
+          },
+        }),
+        { status: 200 }
+      );
+
+    const goodWebhook = await processVerifiedWebhookEvent(
+      'chapa',
+      { 'x-chapa-signature': secretSelfSig },
+      rawWebhookBuf,
+      chapaWebhookBody,
+      store,
+      webhookApiVerifyFetch
+    );
+    assert.equal(goodWebhook.httpStatus, 200);
+    assert.equal(goodWebhook.body.verified, true);
+    assert.equal(goodWebhook.body.duplicatePrevented, false);
+    assert.equal(await store.isOrderFulfilled('ord-et-2'), true);
+  } finally {
+    store.close();
+    if (prevChapaSecret === undefined) delete process.env.CHAPA_SECRET_KEY;
+    else process.env.CHAPA_SECRET_KEY = prevChapaSecret;
+    if (prevChapaWebhookSecret === undefined) delete process.env.CHAPA_WEBHOOK_SECRET;
+    else process.env.CHAPA_WEBHOOK_SECRET = prevChapaWebhookSecret;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Chapa v2 keys (CHAPA_TEST_PRIV_) route to api.chapa.global/v2 with minor units, short merchant_reference, verify, and webhook', async () => {
+  const { dir, dbPath } = createTempDbPath();
+  const prevChapaSecret = process.env.CHAPA_SECRET_KEY;
+  const prevChapaWebhookSecret = process.env.CHAPA_WEBHOOK_SECRET;
+  const prevAppUrl = process.env.APP_URL;
+
+  process.env.CHAPA_SECRET_KEY = 'CHAPA_TEST_PRIV_unit_mock_key_001';
+  process.env.CHAPA_WEBHOOK_SECRET = 'chapa_v2_whsec_unit_789';
+  process.env.APP_URL = 'https://eabay.example.com';
+
+  const store = createPersistentPaymentStore(dbPath);
+  const etCatalog: TrustedCatalogLookup = {
+    async getRestaurant(id: string) {
+      if (id !== 'rest-et-v2') return null;
+      return {
+        id: 'rest-et-v2',
+        name: 'Bole Cafe',
+        countryCode: 'ET',
+        deliveryFee: 0,
+        paymentSettings: { currency: 'ETB' },
+      } as any;
+    },
+    async getShop() {
+      return null;
+    },
+    async getMenuItem(id: string) {
+      if (id !== 'menu-buna') return null;
+      return { id: 'menu-buna', restaurantId: 'rest-et-v2', name: 'Jebena Buna', price: 450 } as any;
+    },
+    async getProduct() {
+      return null;
+    },
+    async getOrderDoc(_col, orderId) {
+      if (orderId === 'ord-et-v2-1' || orderId === 'ord-et-v2-2') {
+        return {
+          id: orderId,
+          customerId: 'uid-et-v2',
+          customerEmail: 'selam@example.com',
+          restaurantId: 'rest-et-v2',
+          orderType: 'PICKUP',
+          orderCategory: 'FOOD',
+          items: [{ itemType: 'MENU_ITEM', quantity: 1, menuItem: { id: 'menu-buna', price: 1 } }],
+          status: 'NEW',
+          paymentStatus: 'PAYMENT_REQUIRED',
+          createdAt: 1700000300,
+        };
+      }
+      return null;
+    },
+    async getCouponDoc() {
+      return null;
+    },
+  };
+
+  try {
+    let initUrl = '';
+    let initHeaders: Record<string, any> = {};
+    let initPayload: Record<string, any> = {};
+
+    const v2InitFetch: typeof fetch = async (url, init) => {
+      initUrl = String(url);
+      initHeaders = (init?.headers as Record<string, any>) || {};
+      initPayload = JSON.parse(String(init?.body || '{}'));
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Payment initiated successfully',
+          data: {
+            checkout_url: 'https://checkout.chapa.global/CH0Vn2VASWCi',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const init1 = await initializeProviderPayment(
+      {
+        gateway: 'chapa',
+        orderId: 'ord-et-v2-1',
+        requesterUid: 'uid-et-v2',
+        customerName: 'Selam Tadesse',
+        customerPhone: '+251911000000',
+      },
+      store,
+      { fetchImpl: v2InitFetch, catalog: etCatalog }
+    );
+
+    assert.equal(init1.httpStatus, 200);
+    assert.equal(initUrl, 'https://api.chapa.global/v2/payments/hosted');
+    assert.equal(initHeaders.Authorization, 'Bearer CHAPA_TEST_PRIV_unit_mock_key_001');
+    assert.ok(initHeaders['Idempotency-Key']);
+    assert.equal(initPayload.amount, 45150); // 451.50 ETB in santim/cents
+    assert.equal(initPayload.currency, 'ETB');
+    assert.ok(String(initPayload.merchant_reference).length <= 20);
+    assert.equal(initPayload.customer.first_name, 'Selam');
+    assert.equal(initPayload.customer.last_name, 'Tadesse');
+    assert.equal(init1.body.authorizationUrl, 'https://checkout.chapa.global/CH0Vn2VASWCi');
+
+    // Verify endpoint hits v2 using extracted chapa_reference CH0Vn2VASWCi and parses minor-unit amount
+    let verifyUrl = '';
+    const v2VerifyFetch: typeof fetch = async (url) => {
+      verifyUrl = String(url);
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          data: {
+            chapa_reference: 'CH0Vn2VASWCi',
+            merchant_reference: init1.body.reference,
+            amount: 45150,
+            currency: 'ETB',
+            status: 'SUCCESS',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const byChapaRef = await store.getTransactionByReference('CH0Vn2VASWCi');
+    assert.ok(byChapaRef);
+    assert.equal(byChapaRef!.orderId, 'ord-et-v2-1');
+
+    const verify1 = await verifyProviderPayment(
+      { reference: init1.body.reference, requesterUid: 'uid-et-v2', isAdmin: false },
+      store,
+      v2VerifyFetch
+    );
+    assert.equal(verify1.httpStatus, 200);
+    assert.equal(verifyUrl, 'https://api.chapa.global/v2/payments/CH0Vn2VASWCi/verify');
+    assert.equal(verify1.body.verified, true);
+    assert.equal(verify1.body.order?.id, 'ord-et-v2-1');
+    assert.equal(verify1.body.order?.paymentStatus, 'PAID');
+    assert.equal(await store.isOrderFulfilled('ord-et-v2-1'), true);
+    assert.equal((await store.getOrder('ord-et-v2-1'))?.paymentStatus, 'PAID');
+
+    // Chapa v2 webhook event settles second order
+    const init2 = await initializeProviderPayment(
+      {
+        gateway: 'chapa',
+        orderId: 'ord-et-v2-2',
+        requesterUid: 'uid-et-v2',
+        customerName: 'Selam Tadesse',
+      },
+      store,
+      { fetchImpl: v2InitFetch, catalog: etCatalog }
+    );
+    assert.equal(init2.httpStatus, 200);
+
+    const v2WebhookBody = {
+      webhook_type: 'payment',
+      event: 'payment.success',
+      status: 'success',
+      currency: 'ETB',
+      amount: '45150',
+      merchant_reference: init2.body.reference,
+      chapa_reference: 'CH0Vn2VASWCi',
+    };
+    const rawBuf = Buffer.from(JSON.stringify(v2WebhookBody), 'utf8');
+    const sig = crypto
+      .createHmac('sha256', 'chapa_v2_whsec_unit_789')
+      .update(rawBuf)
+      .digest('hex');
+
+    const webhookRes = await processVerifiedWebhookEvent(
+      'chapa',
+      { 'chapa-signature': sig },
+      rawBuf,
+      v2WebhookBody,
+      store
+    );
+    assert.equal(webhookRes.httpStatus, 200);
+    assert.equal(webhookRes.body.verified, true);
+    assert.equal(await store.isOrderFulfilled('ord-et-v2-2'), true);
+    assert.equal((await store.getOrder('ord-et-v2-2'))?.paymentStatus, 'PAID');
+
+    const customerOrders = await store.listOrdersByCustomer('uid-et-v2');
+    assert.equal(customerOrders.length, 2);
+    assert.ok(customerOrders.every((o) => o.paymentStatus === 'PAID'));
+  } finally {
+    store.close();
+    if (prevChapaSecret === undefined) delete process.env.CHAPA_SECRET_KEY;
+    else process.env.CHAPA_SECRET_KEY = prevChapaSecret;
+    if (prevChapaWebhookSecret === undefined) delete process.env.CHAPA_WEBHOOK_SECRET;
+    else process.env.CHAPA_WEBHOOK_SECRET = prevChapaWebhookSecret;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Flutterwave v3 gateway tags redirect_url, verifies via transaction_id, validates verif-hash webhooks, and settles orders', async () => {
+  const { dir, dbPath } = createTempDbPath();
+  const prevFlwSecret = process.env.FLUTTERWAVE_SECRET_KEY;
+  const prevFlwHash = process.env.FLUTTERWAVE_WEBHOOK_HASH;
+  const prevAppUrl = process.env.APP_URL;
+
+  process.env.FLUTTERWAVE_SECRET_KEY = ' "FLWSECK_TEST-mock-secret-001" ';
+  process.env.FLUTTERWAVE_WEBHOOK_HASH = 'flw_whsec_test_hash_999';
+  process.env.APP_URL = 'https://eabay.example.com';
+
+  const store = createPersistentPaymentStore(dbPath);
+  const flwCatalog: TrustedCatalogLookup = {
+    async getRestaurant(id: string) {
+      if (id !== 'rest-flw-1') return null;
+      return {
+        id: 'rest-flw-1',
+        name: 'Addis Continental',
+        countryCode: 'ET',
+        deliveryFee: 0,
+        paymentSettings: { currency: 'ETB' },
+      } as any;
+    },
+    async getShop() {
+      return null;
+    },
+    async getMenuItem(id: string) {
+      if (id !== 'menu-flw-1') return null;
+      return { id: 'menu-flw-1', restaurantId: 'rest-flw-1', name: 'Tibs Combo', price: 300 } as any;
+    },
+    async getProduct() {
+      return null;
+    },
+    async getOrderDoc(_col, orderId) {
+      if (orderId === 'ord-flw-1' || orderId === 'ord-flw-2') {
+        return {
+          id: orderId,
+          customerId: 'uid-flw-buyer',
+          customerEmail: 'customer@example.com',
+          restaurantId: 'rest-flw-1',
+          orderType: 'PICKUP',
+          orderCategory: 'FOOD',
+          items: [{ itemType: 'MENU_ITEM', quantity: 1, menuItem: { id: 'menu-flw-1', price: 1 } }],
+          status: 'PENDING_PAYMENT',
+          paymentStatus: 'PAYMENT_REQUIRED',
+          createdAt: 1700000500,
+        };
+      }
+      return null;
+    },
+    async getCouponDoc() {
+      return null;
+    },
+  };
+
+  try {
+    let flwInitPayload: Record<string, any> | null = null;
+    let flwAuthHeader = '';
+    const flwInitFetch: typeof fetch = async (_url, init) => {
+      flwAuthHeader = String((init?.headers as Record<string, string>)?.Authorization || '');
+      flwInitPayload = JSON.parse(String(init?.body || '{}'));
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          message: 'Hosted Link',
+          data: { link: 'https://checkout-v2.dev-flutterwave.com/v3/hosted/pay/mock123' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const init1 = await initializeProviderPayment(
+      {
+        gateway: 'flutterwave',
+        orderId: 'ord-flw-1',
+        requesterUid: 'uid-flw-buyer',
+        customerName: 'Zekeriyas Tameriat',
+      },
+      store,
+      { fetchImpl: flwInitFetch, catalog: flwCatalog }
+    );
+    assert.equal(init1.httpStatus, 200);
+    assert.equal(flwAuthHeader, 'Bearer FLWSECK_TEST-mock-secret-001');
+    assert.ok(String(flwInitPayload!.redirect_url).includes('gateway=flutterwave'));
+    assert.equal(init1.body.authorizationUrl, 'https://checkout-v2.dev-flutterwave.com/v3/hosted/pay/mock123');
+
+    let verifyEndpoint = '';
+    const flwVerifyFetch: typeof fetch = async (url, init) => {
+      verifyEndpoint = String(url);
+      assert.equal(
+        String((init?.headers as Record<string, string>)?.Authorization || ''),
+        'Bearer FLWSECK_TEST-mock-secret-001'
+      );
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          data: {
+            id: 88776655,
+            status: 'successful',
+            amount: 301.5,
+            currency: 'ETB',
+            tx_ref: init1.body.reference,
+            meta: { orderId: 'ord-flw-1' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const verify1 = await verifyProviderPayment(
+      {
+        reference: init1.body.reference,
+        providerTransactionId: '88776655',
+        requesterUid: 'uid-flw-buyer',
+        isAdmin: false,
+      },
+      store,
+      flwVerifyFetch
+    );
+    assert.equal(verify1.httpStatus, 200);
+    assert.equal(verifyEndpoint, 'https://api.flutterwave.com/v3/transactions/88776655/verify');
+    assert.equal(verify1.body.verified, true);
+    assert.equal(verify1.body.order?.paymentStatus, 'PAID');
+    assert.equal(verify1.body.order?.status, 'CONFIRMED');
+    assert.equal(await store.isOrderFulfilled('ord-flw-1'), true);
+
+    const init2 = await initializeProviderPayment(
+      {
+        gateway: 'flutterwave',
+        orderId: 'ord-flw-2',
+        requesterUid: 'uid-flw-buyer',
+      },
+      store,
+      { fetchImpl: flwInitFetch, catalog: flwCatalog }
+    );
+    assert.equal(init2.httpStatus, 200);
+
+    const flwWebhookBody = {
+      event: 'charge.completed',
+      data: {
+        id: 99112233,
+        tx_ref: init2.body.reference,
+        amount: 301.5,
+        currency: 'ETB',
+        status: 'successful',
+      },
+      meta_data: { orderId: 'ord-flw-2' },
+    };
+    const rawFlwBuf = Buffer.from(JSON.stringify(flwWebhookBody), 'utf8');
+
+    const badFlwWh = await processVerifiedWebhookEvent(
+      'flutterwave',
+      { 'verif-hash': 'wrong-hash' },
+      rawFlwBuf,
+      flwWebhookBody,
+      store
+    );
+    assert.equal(badFlwWh.httpStatus, 401);
+
+    const goodFlwWh = await processVerifiedWebhookEvent(
+      'flutterwave',
+      { 'verif-hash': 'flw_whsec_test_hash_999' },
+      rawFlwBuf,
+      flwWebhookBody,
+      store
+    );
+    assert.equal(goodFlwWh.httpStatus, 200);
+    assert.equal(goodFlwWh.body.verified, true);
+    assert.equal(await store.isOrderFulfilled('ord-flw-2'), true);
+    assert.equal((await store.getOrder('ord-flw-2'))?.paymentStatus, 'PAID');
+    assert.equal((await store.getOrder('ord-flw-2'))?.orderStatus, 'CONFIRMED');
+  } finally {
+    store.close();
+    if (prevFlwSecret === undefined) delete process.env.FLUTTERWAVE_SECRET_KEY;
+    else process.env.FLUTTERWAVE_SECRET_KEY = prevFlwSecret;
+    if (prevFlwHash === undefined) delete process.env.FLUTTERWAVE_WEBHOOK_HASH;
+    else process.env.FLUTTERWAVE_WEBHOOK_HASH = prevFlwHash;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+

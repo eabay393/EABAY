@@ -52,12 +52,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Deep Link Filter for eabay:// and https://eabay.app -->
-            <intent-filter android:autoVerify="true">
+            <!-- Custom scheme deep link eabay://order -->
+            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="eabay" android:host="order" />
+            </intent-filter>
+            <!-- Verified App Link for https://eabay.app -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="eabay.app" android:pathPrefix="/order" />
             </intent-filter>
         </activity>
 

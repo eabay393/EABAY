@@ -17,6 +17,7 @@ import { SocialMediaSection } from '../components/common/SocialMediaSection';
 import { APP_NAME, APP_VERSION } from '../constants/appInfo';
 import { db } from '../lib/firebase';
 import { doc, setDoc } from 'firebase/firestore';
+import { confirmUserAction } from '../lib/uiFeedback';
 import React, { useState, useMemo } from 'react';
 import { 
   User, MapPin, Receipt, Heart, CreditCard, Bell, Shield, HelpCircle, 
@@ -37,11 +38,12 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useTranslation } from '../lib/i18n';
 import { auth } from '../lib/firebase';
-import { signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
 import { walletService } from '../lib/wallet/walletService';
 import { PartnerRegistrationModal } from '../components/auth/PartnerRegistrationModal';
 
 import { verifyServerAdminAccess } from '../lib/authHeaders';
+import { formatFirebaseAuthError, upsertFirebaseUserProfile } from '../lib/authHelpers';
 
 export const AccountView: React.FC = () => {
   const { 
@@ -84,20 +86,29 @@ export const AccountView: React.FC = () => {
   const [isEditingNameModalOpen, setIsEditingNameModalOpen] = useState(false);
   const [tempName, setTempName] = useState(user?.displayName || '');
   const [nameSaveNotice, setNameSaveNotice] = useState<string | null>(null);
+  const [nameSaveError, setNameSaveError] = useState<string | null>(null);
+  const [roleSwitchError, setRoleSwitchError] = useState<string | null>(null);
 
   const handleQuickSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!tempName.trim() || !user) return;
-    try {
-      const docRef = doc(db, 'users', user.uid);
-      await setDoc(docRef, { displayName: tempName.trim() }, { merge: true });
-    } catch (err) {
-      console.warn("Could not write to firestore users doc, applying locally:", err);
+    setNameSaveError(null);
+    const trimmed = tempName.trim();
+    if (!trimmed || !user) return;
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser) {
+      setNameSaveError('Please sign in with an active Firebase session to update your name.');
+      return;
     }
-    setUser({ ...user, displayName: tempName.trim() });
-    setIsEditingNameModalOpen(false);
-    setNameSaveNotice(`Name updated successfully to "${tempName.trim()}".`);
-    setTimeout(() => setNameSaveNotice(null), 3500);
+    try {
+      const updated = await upsertFirebaseUserProfile(firebaseUser, { displayName: trimmed });
+      await updateProfile(firebaseUser, { displayName: trimmed }).catch(() => {});
+      setUser(updated);
+      setIsEditingNameModalOpen(false);
+      setNameSaveNotice(`Name updated successfully to "${trimmed}".`);
+      setTimeout(() => setNameSaveNotice(null), 3500);
+    } catch (err: any) {
+      setNameSaveError(formatFirebaseAuthError(err));
+    }
   };
 
   const userWallet = useMemo(() => {
@@ -110,18 +121,39 @@ export const AccountView: React.FC = () => {
     return notificationService.getUnreadCount(user?.uid || 'current-user', user?.role);
   }, [user, activeSection]);
 
-  const handleLogout = () => {
-    if (window.confirm("Are you sure you want to sign out?")) {
-      signOut(auth);
+  const handleLogout = async () => {
+    const confirmed = await confirmUserAction({
+      title: 'Sign Out of EABAY',
+      message: 'Are you sure you want to sign out of your account?',
+      confirmLabel: 'Sign Out',
+      destructive: true,
+    });
+    if (confirmed) {
+      await signOut(auth);
+      setUser(null);
       setActiveTab('home');
     }
   };
 
-  const handleResetPassword = () => {
-    if (user?.email) {
-      sendPasswordResetEmail(auth, user.email)
-        .then(() => alert("Password reset email sent!"))
-        .catch(err => alert("Error: " + err.message));
+  const persistRoleSwitch = async (nextRole: string, openDashboard = true) => {
+    setRoleSwitchError(null);
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser || !user) {
+      setRoleSwitchError('Please sign in with your Firebase account before switching roles.');
+      return;
+    }
+    try {
+      const updated = await upsertFirebaseUserProfile(firebaseUser, {
+        role: nextRole,
+        profileCompleted: true,
+        status: nextRole === 'customer' ? 'APPROVED' : 'UNDER_REVIEW',
+      });
+      setUser(updated);
+      if (openDashboard && nextRole !== 'customer') {
+        setActiveTab('business_dashboard');
+      }
+    } catch (err: any) {
+      setRoleSwitchError(formatFirebaseAuthError(err));
     }
   };
 
@@ -259,8 +291,7 @@ export const AccountView: React.FC = () => {
     if (id === 'biz_restaurant') {
       const existing = restaurants.find(r => r.ownerId === user?.uid);
       if (existing) {
-        setUser({ ...user, role: 'restaurant', profileCompleted: true, status: 'APPROVED' });
-        setActiveTab('business_dashboard');
+        void persistRoleSwitch('restaurant', true);
       } else {
         setSelectedBizRole('restaurant');
         setIsPartnerModalOpen(true);
@@ -270,8 +301,7 @@ export const AccountView: React.FC = () => {
     if (id === 'biz_seller') {
       const existing = shops.find(s => s.ownerId === user?.uid);
       if (existing) {
-        setUser({ ...user, role: 'seller', profileCompleted: true, status: 'APPROVED' });
-        setActiveTab('business_dashboard');
+        void persistRoleSwitch('seller', true);
       } else {
         setSelectedBizRole('seller');
         setIsPartnerModalOpen(true);
@@ -279,18 +309,15 @@ export const AccountView: React.FC = () => {
       return;
     }
     if (id === 'biz_rider') {
-      setUser({ ...user, role: 'rider', profileCompleted: true, status: 'APPROVED' });
-      setActiveTab('business_dashboard');
+      void persistRoleSwitch('rider', true);
       return;
     }
     if (id === 'biz_hotel') {
-      setUser({ ...user, role: 'hotel', profileCompleted: true, status: 'APPROVED' });
-      setActiveTab('business_dashboard');
+      void persistRoleSwitch('hotel', true);
       return;
     }
     if (id === 'biz_service') {
-      setUser({ ...user, role: 'service', profileCompleted: true, status: 'APPROVED' });
-      setActiveTab('business_dashboard');
+      void persistRoleSwitch('service', true);
       return;
     }
     if (id === 'biz_admin') {
@@ -570,7 +597,7 @@ export const AccountView: React.FC = () => {
               <div className="p-5 bg-white rounded-2xl border border-slate-100 space-y-3">
                 <span className="text-xs font-black uppercase text-slate-400 tracking-wider">Supported Payment Rails</span>
                 <p className="text-xs text-slate-600">
-                  Transactions are secured with 256-bit SSL encryption. We support Visa, Mastercard, Ozow Instant EFT, SnapScan, Apple Pay, Google Pay, and Cash on Delivery.
+                  Direct store bank transfers, Telebirr, CBE Birr, M-Pesa, FNB eWallet, Cash on Delivery, and EABAY Cash are active for launch. Automated online card gateways will be enabled after post-launch verification.
                 </p>
               </div>
 
@@ -971,6 +998,11 @@ export const AccountView: React.FC = () => {
             <span className="text-xs font-black uppercase tracking-wider text-slate-400">Active Role & Portal Switcher</span>
             <span className="text-xs font-bold text-emerald-600">Active: {user.role.toUpperCase()}</span>
           </div>
+          {roleSwitchError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+              {roleSwitchError}
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {[
               { role: 'customer', label: 'Customer', desc: 'Browse & Order' },
@@ -983,10 +1015,7 @@ export const AccountView: React.FC = () => {
                 key={r.role}
                 type="button"
                 onClick={() => {
-                  setUser({ ...user, role: r.role, profileCompleted: true, status: 'APPROVED' });
-                  if (r.role !== 'customer') {
-                    setActiveTab('business_dashboard');
-                  }
+                  void persistRoleSwitch(r.role, r.role !== 'customer');
                 }}
                 className={`p-2.5 rounded-2xl text-left border transition-all ${
                   user.role === r.role
@@ -1101,6 +1130,11 @@ export const AccountView: React.FC = () => {
             </div>
 
             <form onSubmit={handleQuickSaveName} className="space-y-4">
+              {nameSaveError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold">
+                  {nameSaveError}
+                </div>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-700 block mb-1">Your Display Name</label>
                 <input

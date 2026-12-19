@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { Printer, MapPin, Search, FileText, Upload, CheckCircle2, ChevronRight } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { notifyUser } from '../lib/uiFeedback';
 
 export const PrintingView: React.FC = () => {
-  const { currentLocation, user, setActiveTab, countryConfigs, setLocationModalOpen } = useAppStore();
+  const { currentLocation, user, setActiveTab, countryConfigs, setLocationModalOpen, setAuthModalOpen } = useAppStore();
   const [selectedCenter, setSelectedCenter] = useState<any>(null);
   const [isOrdering, setIsOrdering] = useState(false);
   const [hasOrdered, setHasOrdered] = useState(false);
@@ -34,7 +35,8 @@ export const PrintingView: React.FC = () => {
 
   const handleOrder = () => {
     if (!user) {
-      alert("Please log in to place a print order.");
+      notifyUser('Please sign in to place a print order.', 'warning');
+      setAuthModalOpen(true);
       return;
     }
     setIsOrdering(true);

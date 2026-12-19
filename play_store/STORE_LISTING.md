@@ -23,7 +23,7 @@ Enjoy rapid 30-minute delivery of authentic Ethiopian cuisine (fermented Teff In
 ### 🌟 Key Features:
 - 🍲 **Food Delivery First:** Browse top-rated authentic Ethiopian restaurants, braai spots, and local kitchens. Order signature platters, fasting vegan Beyaynetu, sizzling tibs, and fresh spices.
 - 🛍️ **Community Marketplace & Groceries:** Buy authentic Berbere, Mitmita, Teff flour, traditional clothing, electronics, and daily essentials.
-- 💳 **Localized South African & Ethiopian Payments:** Pay using South African instant EFT (Capitec Pay, Ozow, FNB, Standard Bank, Absa, Nedbank), Flash, Kazang, 1Voucher, SnapScan, Zapper, or Ethiopian rails (Telebirr, CBE Birr, Chapa), international cards (Mastercard, Visa), or Cash on Delivery.
+- 💳 **Pre-Launch Direct Payments:** Pay safely via Direct Bank Transfer (EFT), Mobile Money receipt verification (Telebirr, CBE Birr, M-Pesa), or Cash on Delivery (with automated online card gateways planned post-launch).
 - 🛵 **Live Courier GPS Tracking:** Track your order in real-time with driver live GPS updates, estimated arrival times, and secure delivery PIN verification.
 - 📦 **Express Courier & Parcels:** Send documents, gifts, and packages securely with door-to-door courier dispatch.
 - 🖨️ **Document Printing Services:** Fast printing and door-to-door courier delivery for travel documents, legal affidavits, and embassy paperwork.

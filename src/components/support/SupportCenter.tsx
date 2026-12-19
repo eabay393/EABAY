@@ -16,6 +16,7 @@ import {
   FAQArticle
 } from '../../types';
 import { supportService } from '../../lib/support/supportService';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 export interface SupportCenterProps {
   initialTab?: 'help' | 'contact' | 'tickets' | 'create';
@@ -119,7 +120,7 @@ export const SupportCenter: React.FC<SupportCenterProps> = ({
     else setUploadFile(file);
   };
 
-  const handleCreateTicket = (e: React.FormEvent) => {
+  const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subject.trim() || !description.trim()) return;
 
@@ -128,61 +129,69 @@ export const SupportCenter: React.FC<SupportCenterProps> = ({
 
     const attachments: SupportAttachment[] = [];
     if (uploadFile) {
+      const uploadRes = await cloudStorageService.uploadFile(
+        uploadFile,
+        uploadFile.name,
+        'support_attachments'
+      );
+      if (!uploadRes.success || !uploadRes.url) {
+        setIsSubmitting(false);
+        setUploadError(uploadRes.error || 'Attachment upload failed. Please sign in and use JPG, PNG, WEBP, or PDF.');
+        return;
+      }
       attachments.push({
-        id: `att-${Date.now()}`,
+        id: uploadRes.fileId || `att-${Date.now()}`,
         name: uploadFile.name,
-        size: uploadFile.size,
-        type: uploadFile.type,
-        url: URL.createObjectURL(uploadFile),
+        size: uploadRes.sizeBytes,
+        type: uploadRes.mimeType || uploadFile.type,
+        url: uploadRes.url,
         uploadedAt: Date.now(),
         uploadedBy: user?.uid || 'current-user'
       });
     }
 
-    setTimeout(() => {
-      const newTicket = supportService.createTicket({
-        userId: user?.uid || 'current-user',
-        userName: user?.displayName || user?.name || (businessMode ? businessName || 'Partner' : 'Customer'),
-        userEmail: user?.email,
-        userPhone: user?.phone,
-        userRole: user?.role || (businessMode ? 'merchant' : 'customer'),
-        businessId: businessMode ? user?.uid : undefined,
-        businessName: businessMode ? businessName || user?.businessName : undefined,
-        subject: subject.trim(),
-        category,
-        description: description.trim(),
-        orderNumber: orderNumber.trim() || undefined,
-        packageNumber: packageNumber.trim() || undefined,
-        bookingNumber: bookingNumber.trim() || undefined,
-        preferredContactMethod: preferredContact,
-        countryCode: currentLocation?.countryCode,
-        region: currentLocation?.region,
-        city: currentLocation?.city,
-        attachments
-      });
+    const newTicket = supportService.createTicket({
+      userId: user?.uid || 'current-user',
+      userName: user?.displayName || user?.name || (businessMode ? businessName || 'Partner' : 'Customer'),
+      userEmail: user?.email,
+      userPhone: user?.phone,
+      userRole: user?.role || (businessMode ? 'merchant' : 'customer'),
+      businessId: businessMode ? user?.uid : undefined,
+      businessName: businessMode ? businessName || user?.businessName : undefined,
+      subject: subject.trim(),
+      category,
+      description: description.trim(),
+      orderNumber: orderNumber.trim() || undefined,
+      packageNumber: packageNumber.trim() || undefined,
+      bookingNumber: bookingNumber.trim() || undefined,
+      preferredContactMethod: preferredContact,
+      countryCode: currentLocation?.countryCode,
+      region: currentLocation?.region,
+      city: currentLocation?.city,
+      attachments
+    });
 
-      addAuditLog({
-        action: 'CREATE',
-        entityId: newTicket.ticketNumber,
-        entityType: 'NOTIFICATION',
-        performedBy: user?.uid || 'current-user',
-        performedByName: user?.displayName || 'Customer',
-        details: `Created Support Ticket ${newTicket.ticketNumber} [Category: ${category}]`,
-        role: user?.role || 'customer',
-        result: 'SUCCESS'
-      });
+    addAuditLog({
+      action: 'CREATE',
+      entityId: newTicket.ticketNumber,
+      entityType: 'NOTIFICATION',
+      performedBy: user?.uid || 'current-user',
+      performedByName: user?.displayName || 'Customer',
+      details: `Created Support Ticket ${newTicket.ticketNumber} [Category: ${category}]`,
+      role: user?.role || 'customer',
+      result: 'SUCCESS'
+    });
 
-      setIsSubmitting(false);
-      setCreatedSuccessTicket(newTicket);
-      refreshTickets();
-      // Reset form
-      setSubject('');
-      setDescription('');
-      setUploadFile(null);
-    }, 400);
+    setIsSubmitting(false);
+    setCreatedSuccessTicket(newTicket);
+    refreshTickets();
+    // Reset form
+    setSubject('');
+    setDescription('');
+    setUploadFile(null);
   };
 
-  const handleSendReply = (e: React.FormEvent) => {
+  const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTicket || !replyMessage.trim()) return;
 
@@ -191,32 +200,41 @@ export const SupportCenter: React.FC<SupportCenterProps> = ({
 
     const attachments: SupportAttachment[] = [];
     if (replyFile) {
+      const uploadRes = await cloudStorageService.uploadFile(
+        replyFile,
+        replyFile.name,
+        'support_attachments',
+        selectedTicket.id
+      );
+      if (!uploadRes.success || !uploadRes.url) {
+        setIsSendingReply(false);
+        setReplyError(uploadRes.error || 'Attachment upload failed. Please sign in and retry.');
+        return;
+      }
       attachments.push({
-        id: `att-${Date.now()}`,
+        id: uploadRes.fileId || `att-${Date.now()}`,
         name: replyFile.name,
-        size: replyFile.size,
-        type: replyFile.type,
-        url: URL.createObjectURL(replyFile),
+        size: uploadRes.sizeBytes,
+        type: uploadRes.mimeType || replyFile.type,
+        url: uploadRes.url,
         uploadedAt: Date.now(),
         uploadedBy: user?.uid || 'current-user'
       });
     }
 
-    setTimeout(() => {
-      supportService.addReply({
-        ticketId: selectedTicket.id,
-        senderId: user?.uid || 'current-user',
-        senderName: user?.displayName || (businessMode ? businessName || 'Partner' : 'Customer'),
-        senderRole: businessMode ? 'BUSINESS' : 'CUSTOMER',
-        message: replyMessage.trim(),
-        attachments
-      });
+    supportService.addReply({
+      ticketId: selectedTicket.id,
+      senderId: user?.uid || 'current-user',
+      senderName: user?.displayName || (businessMode ? businessName || 'Partner' : 'Customer'),
+      senderRole: businessMode ? 'BUSINESS' : 'CUSTOMER',
+      message: replyMessage.trim(),
+      attachments
+    });
 
-      setIsSendingReply(false);
-      setReplyMessage('');
-      setReplyFile(null);
-      refreshTickets();
-    }, 300);
+    setIsSendingReply(false);
+    setReplyMessage('');
+    setReplyFile(null);
+    refreshTickets();
   };
 
   const categoriesList: { id: SupportCategory; label: string }[] = [
@@ -581,15 +599,14 @@ export const SupportCenter: React.FC<SupportCenterProps> = ({
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="mt-3 pt-3 border-t border-white/10 space-y-1">
                             {msg.attachments.map(att => (
-                              <a
+                              <button
                                 key={att.id}
-                                href={att.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="flex items-center gap-2 text-[11px] text-emerald-400 hover:underline"
+                                type="button"
+                                onClick={() => cloudStorageService.openOrDownloadProtectedFile(att.url, att.name, false)}
+                                className="flex items-center gap-2 text-[11px] text-emerald-400 hover:underline text-left"
                               >
                                 <Paperclip className="w-3.5 h-3.5" /> {att.name}
-                              </a>
+                              </button>
                             ))}
                           </div>
                         )}

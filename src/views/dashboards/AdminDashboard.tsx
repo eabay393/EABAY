@@ -4,7 +4,7 @@ import {
   Package, UtensilsCrossed, FileText, CreditCard, RefreshCcw, DollarSign, 
   Map, MapPin, Globe, Heart, Star, Bell, LifeBuoy, BarChart3, Shield, 
   Languages, LayoutDashboard, Menu, X, ChevronRight, LogOut, BookOpen,
-  Sliders, ShieldAlert, AlertTriangle, ShieldCheck
+  Sliders, ShieldAlert, AlertTriangle, ShieldCheck, HardDrive
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { AdminLogsDashboard } from './AdminLogsDashboard';
@@ -26,6 +26,7 @@ import { AdminLanguagesPanel } from '../../components/admin/AdminLanguagesPanel'
 import { AdminSupportPanel } from '../../components/admin/AdminSupportPanel';
 import { AdminAnalyticsPanel } from '../../components/admin/AdminAnalyticsPanel';
 import { AdminReportsPanel } from '../../components/admin/AdminReportsPanel';
+import { AdminStoragePanel } from '../../components/admin/AdminStoragePanel';
 import { signOut } from 'firebase/auth';
 import { auth } from '../../lib/firebase';
 
@@ -67,6 +68,7 @@ const SIDEBAR_ITEMS = [
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'verification', label: 'Verification & Trust', icon: ShieldCheck },
   { id: 'audit_logs', label: 'Audit Logs', icon: Shield },
+  { id: 'storage_management', label: 'Supabase Storage', icon: HardDrive },
   { id: 'languages', label: 'Languages', icon: Languages },
   { id: 'system_settings', label: 'System Settings', icon: Settings },
 ];
@@ -363,6 +365,10 @@ export const AdminDashboard: React.FC = () => {
 
     if (activeSection === 'reports') {
       return <AdminReportsPanel />;
+    }
+
+    if (activeSection === 'storage_management') {
+      return <AdminStoragePanel />;
     }
 
     const currentModule = SIDEBAR_ITEMS.find(i => i.id === activeSection);

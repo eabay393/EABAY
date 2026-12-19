@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Job, JobApplication } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 interface JobApplicationModalProps {
   job: Job;
@@ -29,8 +30,12 @@ export const JobApplicationModal: React.FC<JobApplicationModalProps> = ({
   const [applicantPhone, setApplicantPhone] = useState(user?.phone || currentJobSeekerProfile?.phone || '');
   
   const [resumeMode, setResumeMode] = useState<'FILE' | 'TEXT'>('FILE');
+  const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [resumeFileName, setResumeFileName] = useState<string>(
-    currentJobSeekerProfile?.resumeFileName || 'Dawit_Mekonnen_Resume_2026.pdf'
+    currentJobSeekerProfile?.resumeFileName || ''
+  );
+  const [resumeUrl, setResumeUrl] = useState<string>(
+    currentJobSeekerProfile?.resumeUrl || ''
   );
   const [resumeText, setResumeText] = useState(
     currentJobSeekerProfile?.resumeText || ''
@@ -50,11 +55,13 @@ export const JobApplicationModal: React.FC<JobApplicationModalProps> = ({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 10 * 1024 * 1024) {
-        setErrorMessage('File size must be under 10MB');
+      if (file.size > 15 * 1024 * 1024) {
+        setErrorMessage('File size must be under 15MB');
         return;
       }
+      setResumeFile(file);
       setResumeFileName(file.name);
+      setResumeUrl('');
       setErrorMessage(null);
     }
   };
@@ -81,7 +88,7 @@ export const JobApplicationModal: React.FC<JobApplicationModalProps> = ({
     setStep(3);
   };
 
-  const handleFinalSubmit = () => {
+  const handleFinalSubmit = async () => {
     if (!isConfirmed) {
       setErrorMessage('Please check the confirmation box before submitting');
       return;
@@ -90,33 +97,49 @@ export const JobApplicationModal: React.FC<JobApplicationModalProps> = ({
     setIsSubmitting(true);
     setErrorMessage(null);
 
-    setTimeout(() => {
-      const newApp: JobApplication = {
-        id: `app-${Date.now()}`,
-        jobId: job.id,
-        jobTitle: job.title,
-        employerId: job.employerId,
-        companyName: job.companyName,
-        userId: user?.id || 'guest-user-1',
-        applicantName: applicantName.trim(),
-        applicantEmail: applicantEmail.trim(),
-        applicantPhone: applicantPhone.trim() || undefined,
-        resumeFileName: resumeMode === 'FILE' ? resumeFileName : undefined,
-        resumeText: resumeMode === 'TEXT' ? resumeText.trim() : undefined,
-        coverLetter: coverLetter.trim() || undefined,
-        portfolioUrl: portfolioUrl.trim() || undefined,
-        additionalInfo: additionalInfo.trim() || undefined,
-        status: 'APPLIED',
-        appliedAt: Date.now(),
-        updatedAt: Date.now()
-      };
+    let uploadedResumeUrl = resumeUrl;
+    if (resumeMode === 'FILE' && resumeFile) {
+      const uploadRes = await cloudStorageService.uploadFile(
+        resumeFile,
+        resumeFile.name,
+        'resumes',
+        job.id
+      );
+      if (!uploadRes.success || !uploadRes.url) {
+        setIsSubmitting(false);
+        setErrorMessage(uploadRes.error || 'Resume upload failed. Please sign in and use a PDF or image file.');
+        return;
+      }
+      uploadedResumeUrl = uploadRes.url;
+      setResumeUrl(uploadRes.url);
+    }
 
-      submitJobApplication(newApp);
-      setSubmittedApplication(newApp);
-      setIsSubmitting(false);
-      setStep(4);
-      onSuccess(newApp);
-    }, 600);
+    const newApp: JobApplication = {
+      id: `app-${Date.now()}`,
+      jobId: job.id,
+      jobTitle: job.title,
+      employerId: job.employerId,
+      companyName: job.companyName,
+      userId: user?.id || 'guest-user-1',
+      applicantName: applicantName.trim(),
+      applicantEmail: applicantEmail.trim(),
+      applicantPhone: applicantPhone.trim() || undefined,
+      resumeUrl: resumeMode === 'FILE' ? (uploadedResumeUrl || undefined) : undefined,
+      resumeFileName: resumeMode === 'FILE' ? resumeFileName : undefined,
+      resumeText: resumeMode === 'TEXT' ? resumeText.trim() : undefined,
+      coverLetter: coverLetter.trim() || undefined,
+      portfolioUrl: portfolioUrl.trim() || undefined,
+      additionalInfo: additionalInfo.trim() || undefined,
+      status: 'APPLIED',
+      appliedAt: Date.now(),
+      updatedAt: Date.now()
+    };
+
+    submitJobApplication(newApp);
+    setSubmittedApplication(newApp);
+    setIsSubmitting(false);
+    setStep(4);
+    onSuccess(newApp);
   };
 
   return (
@@ -258,14 +281,14 @@ export const JobApplicationModal: React.FC<JobApplicationModalProps> = ({
                       <input
                         type="file"
                         id="cvFileInput"
-                        accept=".pdf,.doc,.docx"
+                        accept=".pdf,image/jpeg,image/png,image/webp"
                         onChange={handleFileUpload}
                         className="hidden"
                       />
                       <label htmlFor="cvFileInput" className="cursor-pointer block">
                         <Upload className="w-8 h-8 text-blue-600 mx-auto mb-2" />
                         <span className="font-bold text-xs text-slate-800 block">
-                          {resumeFileName ? 'Selected: ' + resumeFileName : 'Upload PDF, DOCX, or DOC (Max 10MB)'}
+                          {resumeFileName ? 'Selected: ' + resumeFileName : 'Upload PDF or Document Image (Max 15MB)'}
                         </span>
                         <span className="text-[11px] text-slate-400 mt-1 block">
                           Click to browse from your device

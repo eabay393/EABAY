@@ -3,6 +3,7 @@ import { X, Star, Upload, Trash2, ShieldCheck, Image as ImageIcon } from 'lucide
 import { ReviewTargetType, CategoryRatings, ReviewEligibility } from '../../types';
 import { reviewService } from '../../lib/reviews/reviewService';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 interface ReviewFormModalProps {
   isOpen: boolean;
@@ -62,8 +63,11 @@ export const ReviewFormModal: React.FC<ReviewFormModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
+    e.target.value = '';
     if (!files || files.length === 0) return;
 
     if (photos.length + files.length > 5) {
@@ -71,28 +75,33 @@ export const ReviewFormModal: React.FC<ReviewFormModalProps> = ({
       return;
     }
 
-    Array.from(files).forEach(file => {
+    setError(null);
+    setIsUploadingPhotos(true);
+    for (const file of Array.from(files)) {
       if (!file.type.startsWith('image/')) {
         setError('Only image files (JPG, PNG, WebP) are allowed.');
-        return;
+        continue;
       }
-      if (file.size > 5 * 1024 * 1024) {
-        setError('Each image must be under 5MB.');
-        return;
+      if (file.size > 10 * 1024 * 1024) {
+        setError('Each image must be under 10MB.');
+        continue;
       }
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setPhotos(prev => [...prev.slice(0, 4), reader.result as string]);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+      const res = await cloudStorageService.uploadFile(file, file.name, 'reviews', targetId);
+      if (!res.success || !res.url) {
+        setError(res.error || 'Failed to upload review photo. Please sign in and retry.');
+        continue;
+      }
+      setPhotos(prev => [...prev.slice(0, 4), res.url]);
+    }
+    setIsUploadingPhotos(false);
   };
 
-  const removePhoto = (idx: number) => {
+  const removePhoto = async (idx: number) => {
+    const targetUrl = photos[idx];
     setPhotos(prev => prev.filter((_, i) => i !== idx));
+    if (targetUrl && targetUrl.startsWith('/api/storage/files/')) {
+      await cloudStorageService.deleteFile(targetUrl);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -321,11 +330,12 @@ export const ReviewFormModal: React.FC<ReviewFormModalProps> = ({
               {photos.length < 5 && (
                 <label className="w-16 h-16 rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 flex flex-col items-center justify-center text-slate-400 hover:text-emerald-600 cursor-pointer transition-colors">
                   <Upload className="w-5 h-5" />
-                  <span className="text-[9px] font-bold mt-0.5">Upload</span>
+                  <span className="text-[9px] font-bold mt-0.5">{isUploadingPhotos ? '...' : 'Upload'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
                     multiple
+                    disabled={isUploadingPhotos}
                     onChange={handlePhotoUpload}
                     className="hidden"
                   />

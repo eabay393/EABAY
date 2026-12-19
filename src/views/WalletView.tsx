@@ -13,6 +13,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { walletService } from '../lib/wallet/walletService';
 import { walletPlusService, LIVE_FX_RATES } from '../lib/wallet/walletPlusService';
+import { notifyUser } from '../lib/uiFeedback';
 import { 
   WalletAccount, 
   P2PTransfer, 
@@ -43,6 +44,7 @@ export const WalletView: React.FC = () => {
   // School Section State (Language School, Teachers & Tutors)
   const [schoolSubTab, setSchoolSubTab] = useState<'register' | 'browse' | 'courses'>('browse');
   const [firestoreTeachers, setFirestoreTeachers] = useState<any[]>([]);
+  const [teacherLimit, setTeacherLimit] = useState<number>(20);
   const [teacherReviewsList, setTeacherReviewsList] = useState<any[]>([]);
   const [selectedTeacherForReviews, setSelectedTeacherForReviews] = useState<any | null>(null);
   
@@ -59,10 +61,11 @@ export const WalletView: React.FC = () => {
   const [lessonBookingHours, setLessonBookingHours] = useState('1');
   const [isBookingProcessing, setIsBookingProcessing] = useState(false);
 
-  // Sync teachers from Firestore in real-time
+  // Sync teachers from Firestore only when the Language School module is active
   useEffect(() => {
+    if (activeModule !== 'school') return;
     try {
-      const q = query(collection(db, 'teachers'), orderBy('createdAt', 'desc'), limit(25));
+      const q = query(collection(db, 'teachers'), orderBy('createdAt', 'desc'), limit(teacherLimit));
       const unsubscribe = onSnapshot(q, (snapshot) => {
         const list = snapshot.docs.map(doc => ({
           id: doc.id,
@@ -76,12 +79,13 @@ export const WalletView: React.FC = () => {
     } catch (e) {
       console.warn('Firestore subscription unavailable:', e);
     }
-  }, []);
+  }, [activeModule, teacherLimit]);
 
-  // Sync teacher reviews from Firestore in real-time
+  // Sync bounded recent teacher reviews from Firestore only when the Language School module is active
   useEffect(() => {
+    if (activeModule !== 'school') return;
     try {
-      const q = query(collection(db, 'teacher_reviews'), orderBy('createdAt', 'desc'), limit(150));
+      const q = query(collection(db, 'teacher_reviews'), orderBy('createdAt', 'desc'), limit(40));
       const unsubscribe = onSnapshot(q, (snapshot) => {
         const list = snapshot.docs.map(doc => ({
           id: doc.id,
@@ -95,7 +99,7 @@ export const WalletView: React.FC = () => {
     } catch (e) {
       console.warn('Teacher reviews subscription unavailable:', e);
     }
-  }, []);
+  }, [activeModule]);
 
   // Unified Teacher Roster combining Firestore registrations and verified faculty
   const allTeachers = useMemo(() => {
@@ -224,7 +228,7 @@ export const WalletView: React.FC = () => {
   const [showBalance, setShowBalance] = useState(true);
   const [showTopUpModal, setShowTopUpModal] = useState(false);
   const [topUpAmount, setTopUpAmount] = useState('100');
-  const [topUpMethod, setTopUpMethod] = useState('CARD');
+  const [topUpMethod, setTopUpMethod] = useState('BANK_TRANSFER');
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // P36 P2P State
@@ -285,7 +289,7 @@ export const WalletView: React.FC = () => {
       setFeedbackMsg({ type: 'error', text: 'Please enter a valid deposit amount.' });
       return;
     }
-    const methodName = topUpMethod === 'CARD' ? 'Credit/Debit Card' : topUpMethod === 'EFT' ? 'Instant EFT' : 'Mobile Money';
+    const methodName = topUpMethod === 'BANK_TRANSFER' ? 'Direct Bank Transfer / EFT' : topUpMethod === 'MOMO' ? 'Direct Mobile Money' : 'Cash / Store Voucher';
     walletService.topUp({ userId, amount: num, method: methodName });
     refreshWallet();
     setShowTopUpModal(false);
@@ -556,8 +560,24 @@ export const WalletView: React.FC = () => {
                     <Plus className="w-4 h-4" /> Top Up Balance
                   </button>
                   <button
-                    onClick={() => alert("Statement dispatched to your registered email.")}
-                    className="px-4 py-3 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl transition-colors flex items-center gap-1.5"
+                    onClick={() => {
+                      const csvRows = [
+                        'id,type,amount,currency,status,description,timestamp',
+                        ...(wallet.transactions || []).map(
+                          (tx: any) =>
+                            `"${tx.id}","${tx.type}",${tx.amount},"${wallet.currency}","${tx.status || 'COMPLETED'}","${String(tx.description || '').replace(/"/g, '""')}",${tx.timestamp || Date.now()}`
+                        ),
+                      ];
+                      const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `eabay-wallet-statement-${Date.now()}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      notifyUser('Wallet statement downloaded as CSV.', 'success');
+                    }}
+                    className="px-4 py-3 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-4 h-4" /> Statement
                   </button>
@@ -607,7 +627,7 @@ export const WalletView: React.FC = () => {
                   Spin the EABAY Rewards Wheel
                 </h3>
                 <p className="text-xs text-slate-300 max-w-lg">
-                  Every order paid via <strong>FastPay, Paystack, Chapa, Google Pay, Pay Now, DLocal, or Flutterwave</strong> earns free giveaway tickets! Win 1 month free delivery, store vouchers, or direct wallet cash.
+                  Every order paid via <strong>Direct Store Transfer, Mobile Money, Cash on Delivery, or EABAY Cash</strong> earns free giveaway tickets! Win 1 month free delivery, store vouchers, or direct wallet cash.
                 </p>
               </div>
 
@@ -620,38 +640,34 @@ export const WalletView: React.FC = () => {
               </button>
             </div>
 
-            {/* --- CONNECTED PAYMENT GATEWAYS SUITE (FastPay, Paystack, Chapa, Google Pay, Pay Now, DLocal, Flutterwave) --- */}
+            {/* --- LAUNCH DIRECT PAYMENT RAILS --- */}
             <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200/80 shadow-sm space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div>
                   <h4 className="font-black text-base text-slate-900 flex items-center gap-2">
                     <ShieldCheck className="w-5 h-5 text-emerald-600" />
-                    Connected Multi-Gateway Payment System
+                    Launch Active Payment Rails
                   </h4>
                   <p className="text-xs text-slate-500">
-                    Real-time payment clearance across regional &amp; international gateways
+                    Direct transfers to each store&apos;s bank or mobile money account. External card gateways activate post-launch.
                   </p>
                 </div>
                 <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-[10px] font-black uppercase tracking-wider border border-emerald-200">
-                  7 Active Gateways
+                  Direct Transfer Mode
                 </span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
                 {[
-                  { name: 'FastPay', type: 'Instant EFT & Wallet', badge: '< 10s', color: 'from-amber-50 to-amber-100 border-amber-200 text-amber-900' },
-                  { name: 'Paystack', type: 'Cards, Apple Pay, USSD', badge: 'ZA & West Africa', color: 'from-cyan-50 to-cyan-100 border-cyan-200 text-cyan-900' },
-                  { name: 'Chapa', type: 'ቴሌብር • CBE Birr • Awash', badge: 'Ethiopia Rail', color: 'from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-900' },
-                  { name: 'Google Pay', type: '1-Tap Digital Wallet', badge: 'Global', color: 'from-blue-50 to-blue-100 border-blue-200 text-blue-900' },
-                  { name: 'Pay Now', type: 'Multi-Channel EFT & QR', badge: 'Instant Push', color: 'from-rose-50 to-rose-100 border-rose-200 text-rose-900' },
-                  { name: 'DLocal', type: 'Emerging Markets APMs', badge: 'Cross-Border', color: 'from-purple-50 to-purple-100 border-purple-200 text-purple-900' },
-                  { name: 'Flutterwave', type: 'Pan-African MOMO & Cards', badge: 'FUTTERAVE Rail', color: 'from-orange-50 to-orange-100 border-orange-200 text-orange-900' },
-                  { name: 'WhatsApp Business', type: 'Direct Click-to-Order', badge: '@eabay12', color: 'from-green-50 to-green-100 border-green-200 text-green-900' }
+                  { name: 'Direct Bank / EFT', type: 'FNB, CBE & Local Banks', badge: 'Store Account', color: 'from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-900' },
+                  { name: 'Mobile Money Direct', type: 'Telebirr • CBE Birr • M-Pesa • MoMo', badge: 'Direct Transfer', color: 'from-blue-50 to-blue-100 border-blue-200 text-blue-900' },
+                  { name: 'Cash on Delivery', type: 'Pay Courier or Store Pickup', badge: 'Zero Verification', color: 'from-amber-50 to-amber-100 border-amber-200 text-amber-900' },
+                  { name: 'WhatsApp Slip Pay', type: 'Send Receipt to Store', badge: '@eabay12', color: 'from-green-50 to-green-100 border-green-200 text-green-900' }
                 ].map((gw) => (
                   <div key={gw.name} className={`p-3 rounded-2xl border bg-gradient-to-br ${gw.color} flex flex-col justify-between space-y-1 shadow-2xs`}>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-1">
                       <span className="font-black text-xs">{gw.name}</span>
-                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-white/70">
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-white/70 shrink-0">
                         {gw.badge}
                       </span>
                     </div>
@@ -868,11 +884,11 @@ export const WalletView: React.FC = () => {
                       setP2pAmount('75.00');
                       setRecipientTag('Mama Put African Kitchen');
                       setP2pNote('In-Store QR Fast Pay');
-                      alert("QR Scanner simulated! Auto-filled recipient details.");
+                      notifyUser('Sample merchant details filled. Live camera QR scan requires native camera permissions.', 'info');
                     }}
-                    className="px-4 py-2.5 bg-[#0F172A] text-white rounded-xl text-xs font-black transition-colors flex items-center gap-1.5"
+                    className="px-4 py-2.5 bg-[#0F172A] text-white rounded-xl text-xs font-black transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
-                    <QrCode className="w-4 h-4" /> Simulate Scan
+                    <QrCode className="w-4 h-4" /> Sample Fill
                   </button>
                 </div>
               </div>
@@ -2105,6 +2121,18 @@ export const WalletView: React.FC = () => {
                   </div>
                 )}
 
+                {firestoreTeachers.length >= teacherLimit && (
+                  <div className="pt-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setTeacherLimit((prev) => prev + 20)}
+                      className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors cursor-pointer"
+                    >
+                      Load More Tutors
+                    </button>
+                  </div>
+                )}
+
               </div>
             )}
 
@@ -2191,9 +2219,9 @@ export const WalletView: React.FC = () => {
                 <label className="text-xs font-black text-slate-700 block mb-1">Funding Method</label>
                 <div className="space-y-2">
                   {[
-                    { id: 'CARD', label: 'Credit or Debit Card', sub: 'Instant • 0% Fee' },
-                    { id: 'EFT', label: 'Ozow / Instant EFT', sub: 'Direct bank transfer' },
-                    { id: 'MOMO', label: 'Mobile Money', sub: 'M-Pesa, MTN, Airtel' }
+                    { id: 'BANK_TRANSFER', label: 'Direct Bank Transfer / EFT', sub: 'FNB, CBE, Standard Bank & local EFT' },
+                    { id: 'MOMO', label: 'Mobile Money Transfer', sub: 'Telebirr, CBE Birr, M-Pesa, MTN MoMo' },
+                    { id: 'VOUCHER', label: 'Cash / Voucher Deposit', sub: 'Kazang, Flash, 1Voucher' }
                   ].map((m) => (
                     <label key={m.id} className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${
                       topUpMethod === m.id ? 'border-emerald-500 bg-emerald-50/50' : 'border-slate-100 hover:border-slate-200'

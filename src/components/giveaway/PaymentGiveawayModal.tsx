@@ -6,6 +6,7 @@ import {
 import confetti from 'canvas-confetti';
 import { useAppStore } from '../../store/useAppStore';
 import { notificationService } from '../../lib/notifications/notificationService';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 interface Prize {
   id: string;
@@ -25,6 +26,7 @@ export const PaymentGiveawayModal: React.FC<{
   const [rotation, setRotation] = useState(0);
   const [wonPrize, setWonPrize] = useState<Prize | null>(null);
   const [isClaimed, setIsClaimed] = useState(false);
+  const [spinError, setSpinError] = useState<string | null>(null);
 
   const prizes: Prize[] = [
     { id: 'prize_free_delivery_month', title: '1 Month Free Delivery Pass', type: 'PASS', value: 150 },
@@ -37,25 +39,36 @@ export const PaymentGiveawayModal: React.FC<{
 
   const handleSpin = async () => {
     if (isSpinning || wonPrize) return;
+    setSpinError(null);
+    if (!user) {
+      setSpinError('Please sign in to spin the giveaway wheel.');
+      return;
+    }
     setIsSpinning(true);
 
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/giveaway/spin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
-          userId: user?.uid || 'guest',
           orderAmount: qualifyingOrderAmount || 100,
-          paymentGateway: paymentGateway || 'EABAY Payment'
+          paymentGateway: paymentGateway || 'Direct Transfer / COD'
         })
       });
-      const data = await res.json();
-      const prize = data.prize || prizes[1];
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.prize) {
+        setIsSpinning(false);
+        setSpinError(data?.error || 'Unable to verify your giveaway spin right now.');
+        return;
+      }
+
+      const prize = data.prize as Prize;
 
       // Calculate rotation animation
       const prizeIndex = prizes.findIndex(p => p.id === prize.id);
       const segmentAngle = 360 / prizes.length;
-      const targetAngle = 360 * 5 + (prizeIndex * segmentAngle) + (segmentAngle / 2);
+      const targetAngle = 360 * 5 + (Math.max(0, prizeIndex) * segmentAngle) + (segmentAngle / 2);
 
       setRotation(targetAngle);
 
@@ -71,7 +84,7 @@ export const PaymentGiveawayModal: React.FC<{
         });
 
         notificationService.createNotification({
-          userId: user?.uid || 'guest',
+          userId: user.uid,
           type: 'PAYMENT_VERIFIED',
           customTitle: '🎁 You Won a Giveaway Prize!',
           customMessage: `Congratulations! You unlocked: ${prize.title}`,
@@ -82,7 +95,7 @@ export const PaymentGiveawayModal: React.FC<{
 
     } catch {
       setIsSpinning(false);
-      setWonPrize(prizes[1]);
+      setSpinError('Network error while checking giveaway spin eligibility.');
     }
   };
 
@@ -157,6 +170,12 @@ export const PaymentGiveawayModal: React.FC<{
                   </div>
                 </div>
               </div>
+
+              {spinError && (
+                <div className="w-full max-w-xs px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-bold">
+                  {spinError}
+                </div>
+              )}
 
               {/* SPIN BUTTON */}
               <button

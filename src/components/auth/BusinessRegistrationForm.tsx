@@ -7,13 +7,15 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { auth, db } from '../../lib/firebase';
-import { 
-  createUserWithEmailAndPassword, 
-  signInWithEmailAndPassword, 
-  updateProfile 
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  updateProfile
 } from 'firebase/auth';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, writeBatch } from 'firebase/firestore';
 import { Restaurant, Shop, MenuItem, BusinessPaymentMethod, LocationData } from '../../types';
+import { formatFirebaseAuthError, syncSupabaseAuthClaim, upsertFirebaseUserProfile } from '../../lib/authHelpers';
 
 export interface BusinessRegistrationFormProps {
   onSuccess?: (businessId: string) => void;
@@ -91,8 +93,8 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
   const [branchCode, setBranchCode] = useState('250655');
 
   // STEP 5: Three Accepted Payment Methods (Mandatory)
-  const [paymentOption1, setPaymentOption1] = useState('Card Online / Ozow EFT');
-  const [paymentOption2, setPaymentOption2] = useState('FNB Instant EFT / eWallet');
+  const [paymentOption1, setPaymentOption1] = useState('Direct Bank Transfer / EFT');
+  const [paymentOption2, setPaymentOption2] = useState('FNB eWallet / Mobile Money');
   const [paymentOption3, setPaymentOption3] = useState('Cash on Delivery / In-store');
 
   // STEP 6: Three Signature Launch Items & ID Verification (Mandatory)
@@ -207,8 +209,8 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
       setAccountHolder('Mzansi Smokehouse (Pty) Ltd');
       setBranchCode('250655');
 
-      setPaymentOption1('Card Online / Ozow EFT');
-      setPaymentOption2('FNB Instant EFT / eWallet');
+      setPaymentOption1('FNB eWallet / Direct Transfer');
+      setPaymentOption2('Direct Bank Transfer / EFT');
       setPaymentOption3('Cash on Delivery');
 
       setItem1Name('Full Mzansi Braai Platter');
@@ -358,29 +360,36 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
     setErrorBanner('');
 
     try {
-      // 1. Authenticate with Firebase or Local Session
+      // 1. Authenticate strictly with real Firebase Authentication (no synthetic fallback UIDs)
       setStage('authenticating');
-      let uid = auth.currentUser?.uid || user?.uid || '';
-      
-      if (!uid) {
+      let firebaseUser = auth.currentUser;
+      let isNewFirebaseAccount = false;
+
+      if (!firebaseUser) {
         try {
           const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-          uid = userCredential.user.uid;
-          await updateProfile(userCredential.user, { displayName: businessName.trim() });
+          firebaseUser = userCredential.user;
+          isNewFirebaseAccount = true;
+          await updateProfile(firebaseUser, { displayName: businessName.trim() });
         } catch (authError: any) {
-          if (authError.code === 'auth/email-already-in-use') {
-            try {
-              const signinCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-              uid = signinCredential.user.uid;
-            } catch {
-              // Gracefully generate a persistent merchant UID so registration is never blocked
-              uid = `merchant-${Date.now().toString(36)}`;
-            }
+          if (authError?.code === 'auth/email-already-in-use') {
+            const signinCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
+            firebaseUser = signinCredential.user;
           } else {
-            console.warn('Firebase Auth fallback merchant UID:', authError);
-            uid = `merchant-${Date.now().toString(36)}`;
+            throw authError;
           }
         }
+      }
+
+      if (!firebaseUser?.uid) {
+        throw new Error('Firebase authentication failed to return a valid user ID.');
+      }
+
+      const uid = firebaseUser.uid;
+      if (isNewFirebaseAccount) {
+        await sendEmailVerification(firebaseUser).catch((verErr) => {
+          console.warn('Email verification dispatch note:', verErr);
+        });
       }
 
       // 2. Prepare Structured Data
@@ -393,9 +402,9 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
       const acceptedPaymentMethods: BusinessPaymentMethod[] = [
         {
           id: 'pm-1',
-          providerId: countryCode === 'ET' ? 'telebirr' : (countryCode === 'KE' ? 'mpesa' : 'card_online'),
+          providerId: countryCode === 'ET' ? 'telebirr' : (countryCode === 'KE' ? 'mpesa' : (countryCode === 'ZA' ? 'fnb' : 'bank_transfer')),
           name: paymentOption1.trim(),
-          type: 'online_wallet',
+          type: countryCode === 'ET' || countryCode === 'KE' ? 'mobile_money' : 'bank_transfer',
           isActive: true,
           isEnabled: true,
           accountHolder: finalAccountHolder,
@@ -403,7 +412,7 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
           bankName: bankName.trim(),
           branchCode: branchCode.trim(),
           whatsapp: slipWhatsapp.trim(),
-          instructions: 'Instant online / mobile wallet processing'
+          instructions: `Direct transfer to store • Send slip to WhatsApp: ${slipWhatsapp.trim()}`
         },
         {
           id: 'pm-2',
@@ -461,7 +470,7 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
         name: ownerName.trim(),
         phone: phone.trim(),
         role,
-        status: 'APPROVED',
+        status: 'APPLICATION_RECEIVED',
         businessType: businessCategory.trim(),
         businessName: businessName.trim(),
         preferredLanguage: countryCode === 'ET' ? 'am' : 'en',
@@ -501,7 +510,7 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
         country: countryCode === 'ET' ? 'Ethiopia' : 'South Africa',
         countryCode,
         city: city.trim(),
-        status: 'APPROVED',
+        status: 'APPLICATION_RECEIVED',
         hasDelivery,
         hasTakeaway,
         hasEatIn,
@@ -512,7 +521,7 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
           email: email.trim(),
           phone: phone.trim(),
           acceptCashOnDelivery: true,
-          acceptCardOnline: true,
+          acceptCardOnline: false,
           acceptBankTransfer: true,
           bankTransferDetails: {
             bankName: bankName.trim(),
@@ -527,7 +536,7 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
             id: 'doc-gov-id',
             type: 'NATIONAL_ID',
             name: `ID / License (${idNumber.trim()})`,
-            status: 'VERIFIED',
+            status: 'PENDING',
             uploadedAt: Date.now()
           }
         ],
@@ -550,9 +559,9 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
         region: city.trim(),
         city: city.trim(),
         address: streetAddress.trim(),
-        description: `${businessName.trim()} - Verified marketplace merchant in ${city.trim()}.`,
+        description: `${businessName.trim()} - Marketplace merchant in ${city.trim()}.`,
         category: businessCategory.trim(),
-        status: 'APPROVED',
+        status: 'APPLICATION_RECEIVED',
         rating: 5.0,
         reviewCount: 1,
         isOpen: true,
@@ -570,7 +579,7 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
           email: email.trim(),
           phone: phone.trim(),
           acceptCashOnDelivery: true,
-          acceptCardOnline: true,
+          acceptCardOnline: false,
           acceptBankTransfer: true,
           bankTransferDetails: {
             bankName: bankName.trim(),
@@ -620,38 +629,65 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
         }
       ];
 
-      // 4. Update Local App Store IMMEDIATELY (guaranteed success)
-      setUser(userProfile as any);
+      // 4. Persist to Firestore BEFORE marking registration complete or updating local state
+      const persistedUserProfile = await upsertFirebaseUserProfile(firebaseUser, {
+        email: email.trim(),
+        displayName: businessName.trim(),
+        name: ownerName.trim(),
+        phone: phone.trim(),
+        role,
+        status: 'APPLICATION_RECEIVED',
+        businessType: businessCategory.trim(),
+        businessName: businessName.trim(),
+        preferredLanguage: countryCode === 'ET' ? 'am' : 'en',
+        profileCompleted: true,
+        photoURL: userProfile.photoURL,
+        businessId: role === 'restaurant' ? restaurantId : shopId,
+      });
+
+      const restRef = doc(db, 'restaurants', restaurantId);
+      const shopRef = role === 'seller' ? doc(db, 'shops', shopId) : null;
+      const [restSnap, shopSnap] = await Promise.all([
+        getDoc(restRef),
+        shopRef ? getDoc(shopRef) : Promise.resolve(null),
+      ]);
+
+      const batch = writeBatch(db);
+      if (restSnap.exists()) {
+        const { createdAt: _omitCreated, ...restPatch } = newRestaurant as any;
+        batch.set(restRef, restPatch, { merge: true });
+      } else {
+        batch.set(restRef, newRestaurant);
+      }
+
+      if (shopRef && shopSnap) {
+        if (shopSnap.exists()) {
+          const { createdAt: _omitShopCreated, ...shopPatch } = newShop as any;
+          batch.set(shopRef, shopPatch, { merge: true });
+        } else {
+          batch.set(shopRef, newShop);
+        }
+      }
+
+      for (const item of menuItemsToAdd) {
+        batch.set(doc(db, 'menuItems', item.id), {
+          ...item,
+          ownerId: uid,
+        });
+      }
+
+      await batch.commit();
+
+      void syncSupabaseAuthClaim(firebaseUser);
+
+      // 5. Update App Store only after Firebase Auth + Firestore writes succeeded
+      setUser(persistedUserProfile);
       addRestaurant(newRestaurant);
       if (role === 'seller') {
         addShop(newShop);
       }
       for (const item of menuItemsToAdd) {
         addMenuItem(item);
-      }
-
-      // 5. Push to Firestore with error resilience (background safe)
-      try {
-        await setDoc(doc(db, 'users', uid), userProfile, { merge: true });
-      } catch (err: any) {
-        console.warn('Firestore write note (users):', err);
-      }
-
-      try {
-        await setDoc(doc(db, 'restaurants', restaurantId), newRestaurant, { merge: true });
-        if (role === 'seller') {
-          await setDoc(doc(db, 'shops', shopId), newShop, { merge: true });
-        }
-      } catch (err: any) {
-        console.warn('Firestore write note (businesses):', err);
-      }
-
-      try {
-        for (const item of menuItemsToAdd) {
-          await setDoc(doc(db, 'menuItems', item.id), item, { merge: true });
-        }
-      } catch (err: any) {
-        console.warn('Firestore write note (menuItems):', err);
       }
 
       setStage('complete');
@@ -666,8 +702,8 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
       }, 500);
 
     } catch (err: any) {
-      console.error('Business Registration Catch:', err);
-      setErrorBanner(err?.message || 'Failed to complete registration. Please check your data and retry.');
+      console.error('Business Registration Error:', err);
+      setErrorBanner(formatFirebaseAuthError(err));
       setStage('idle');
     }
   };
@@ -1369,13 +1405,13 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
                   <div className="flex items-center gap-2 mb-2">
                     <span className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-black">1</span>
                     <label className="text-xs font-black text-slate-900">
-                      Payment Option 1 (Mobile QR / Instant Online) *
+                      Payment Option 1 (Mobile Money / Direct Transfer) *
                     </label>
                   </div>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Telebirr Instant QR (ET) or Card Online / Ozow EFT (ZA)"
+                    placeholder="e.g. Telebirr Direct Transfer (ET) or Direct Bank / FNB eWallet (ZA)"
                     value={paymentOption1}
                     onChange={(e) => setPaymentOption1(e.target.value)}
                     className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"

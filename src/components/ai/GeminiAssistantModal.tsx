@@ -4,6 +4,7 @@ import {
   HelpCircle, RefreshCw, ChevronRight, MessageSquare, ShieldCheck, Heart 
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -21,12 +22,12 @@ export const GeminiAssistantModal: React.FC<{
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'assistant',
-      text: `Hello! I am your EABAY AI Assistant powered by Google Gemini (gemini-3.8-flash). How can I help you today? I can find authentic Ethiopian & South African dishes, answer questions about orders, recommend language teachers, or explain payment methods!`,
+      text: `Hello! I am your EABAY AI Assistant powered by Google Gemini (gemini-4-hydrogen). How can I help you today? I can find authentic Ethiopian & South African dishes, answer questions about orders, recommend language teachers, or explain pre-launch direct transfer & Cash on Delivery checkout!`,
       timestamp: Date.now(),
       suggestions: [
         'Recommend top Ethiopian dishes',
         'What South African foods can I order?',
-        'How does FastPay & Chapa work?',
+        'How does Direct Bank Transfer & COD work?',
         'Help me find an Amharic or Zulu teacher'
       ]
     }
@@ -60,9 +61,10 @@ export const GeminiAssistantModal: React.FC<{
     setIsLoading(true);
 
     try {
+      const headers = await getAuthHeaders();
       const response = await fetch('/api/gemini/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           message: text,
           userLanguage: language,
@@ -70,7 +72,23 @@ export const GeminiAssistantModal: React.FC<{
         })
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const errMsg =
+          response.status === 401
+            ? 'Please sign in to your EABAY account to use the AI Assistant.'
+            : data?.error || 'AI service is temporarily unavailable.';
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            text: errMsg,
+            timestamp: Date.now()
+          }
+        ]);
+        return;
+      }
+
       const replyText = data.reply || "I'm here to help you navigate EABAY!";
 
       setMessages(prev => [
@@ -111,7 +129,7 @@ export const GeminiAssistantModal: React.FC<{
               <div className="flex items-center gap-2">
                 <h3 className="font-black text-sm tracking-tight">EABAY Gemini AI Assistant</h3>
                 <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-400/30">
-                  gemini-3.8-flash
+                  gemini-4-hydrogen
                 </span>
               </div>
               <p className="text-[11px] text-slate-300">Intelligent marketplace, food, & language advisor</p>
@@ -211,7 +229,7 @@ export const GeminiAssistantModal: React.FC<{
             </button>
           </form>
           <div className="flex items-center justify-between mt-2 px-1 text-[10px] text-slate-400">
-            <span>Powered by official Gemini 3.8 Flash SDK</span>
+            <span>Powered by official Gemini 4 Hydrogen SDK</span>
             <span>WhatsApp Support: @eabay12</span>
           </div>
         </div>

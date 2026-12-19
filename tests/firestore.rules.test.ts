@@ -290,3 +290,41 @@ test('cross-business ownership takeover attempts are rejected while legitimate o
     true
   );
 });
+
+test('PII subcollection isolation, batch parent existsAfter helpers, and composite indexes match queries', () => {
+  const usersBlock = extractMatchBlock(rulesText, 'match /users/{userId}');
+  assert.match(usersBlock, /allow get:\s*if isOwner\(userId\) \|\| isVerifiedAdmin\(\);/);
+  assert.match(usersBlock, /allow list:\s*if isVerifiedAdmin\(\);/);
+
+  const privateBlock = extractMatchBlock(rulesText, 'match /private/{docId}');
+  assert.match(privateBlock, /allow get, list:\s*if isOwner\(userId\) \|\| isVerifiedAdmin\(\);/);
+  assert.match(privateBlock, /isValidUserPII\(request\.resource\.data\)/);
+
+  const publicBlock = extractMatchBlock(rulesText, 'match /public/{docId}');
+  assert.match(publicBlock, /allow list:\s*if false;/);
+
+  const menuItemsBlock = extractMatchBlock(rulesText, 'match /menuItems/{itemId}');
+  assert.match(menuItemsBlock, /isRestaurantOwnerAfter\(request\.resource\.data\.restaurantId\)/);
+
+  const productsBlock = extractMatchBlock(rulesText, 'match /products/{productId}');
+  assert.match(productsBlock, /isShopOwnerAfter\(request\.resource\.data\.shopId\)/);
+
+  const indexesPath = path.resolve(process.cwd(), 'firestore.indexes.json');
+  const indexesJson = JSON.parse(fs.readFileSync(indexesPath, 'utf8'));
+  assert.ok(Array.isArray(indexesJson.indexes) && indexesJson.indexes.length >= 8);
+  const hasTeacherReviewsIdx = indexesJson.indexes.some(
+    (idx: any) =>
+      idx.collectionGroup === 'teacher_reviews' &&
+      idx.fields?.some((f: any) => f.fieldPath === 'teacherId') &&
+      idx.fields?.some((f: any) => f.fieldPath === 'createdAt')
+  );
+  const hasStorageFilesIdx = indexesJson.indexes.some(
+    (idx: any) =>
+      idx.collectionGroup === 'storage_files' &&
+      idx.fields?.some((f: any) => f.fieldPath === 'ownerId') &&
+      idx.fields?.some((f: any) => f.fieldPath === 'objectPath')
+  );
+  assert.equal(hasTeacherReviewsIdx, true);
+  assert.equal(hasStorageFilesIdx, true);
+});
+

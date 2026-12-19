@@ -2,13 +2,14 @@ import React, { useState } from 'react';
 import { Plus, Edit2, Trash2, Image as ImageIcon, CheckCircle2, DollarSign } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { MenuItem } from '../../types';
+import { confirmUserAction, notifyUser } from '../../lib/uiFeedback';
 
 export const RestaurantMenuManager: React.FC = () => {
   const { user, restaurants, menuItems, addMenuItem, updateMenuItem, deleteMenuItem } = useAppStore();
   
-  // Find current user's restaurant
-  const currentRestaurant = restaurants.find(r => r.ownerId === user?.uid) || restaurants[0];
-  const restaurantId = currentRestaurant?.id || 'r1';
+  // Scope strictly to current user's restaurant
+  const currentRestaurant = restaurants.find(r => r.ownerId === user?.uid);
+  const restaurantId = currentRestaurant?.id || '';
   const currencySymbol = currentRestaurant?.countryCode === 'ET' ? 'ETB ' : 'R ';
 
   // Get items for this restaurant
@@ -35,15 +36,21 @@ export const RestaurantMenuManager: React.FC = () => {
     setIsEditing(true);
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm('Are you sure you want to delete this menu item?')) {
+  const handleDelete = async (id: string) => {
+    const confirmed = await confirmUserAction({
+      title: 'Delete Menu Item',
+      message: 'Are you sure you want to delete this menu item?',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (confirmed) {
       deleteMenuItem(id);
     }
   };
 
   const handleSave = () => {
     if (!editingItem?.name || editingItem.price === undefined) {
-      alert("Please provide a name and price.");
+      notifyUser('Please provide a name and price.', 'warning');
       return;
     }
 

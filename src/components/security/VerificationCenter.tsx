@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { 
   ShieldCheck, ShieldAlert, FileText, Upload, CheckCircle2, Clock, 
-  AlertTriangle, XCircle, Building2, HelpCircle, Lock, RefreshCw, Eye, ExternalLink
+  AlertTriangle, XCircle, Building2, HelpCircle, Lock, RefreshCw, Eye, ExternalLink, Download, Trash2
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useTranslation } from '../../lib/i18n';
 import { TrustBadge } from '../common/TrustBadge';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 export interface VerificationCenterProps {
   businessId: string;
@@ -24,6 +25,8 @@ interface RequiredDocItem {
   status: 'MISSING' | 'PENDING' | 'VERIFIED' | 'REJECTED';
   submittedName?: string;
   submittedDate?: string;
+  submittedUrl?: string;
+  submittedFileId?: string;
 }
 
 export const VerificationCenter: React.FC<VerificationCenterProps> = ({
@@ -132,7 +135,7 @@ export const VerificationCenter: React.FC<VerificationCenterProps> = ({
     setUploadFile(file);
   };
 
-  const handleUploadSubmit = (e: React.FormEvent) => {
+  const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) {
       setUploadError('Please choose a file to upload.');
@@ -141,51 +144,67 @@ export const VerificationCenter: React.FC<VerificationCenterProps> = ({
 
     setIsSubmitting(true);
     setUploadError(null);
+    setUploadSuccess(null);
 
-    // Simulate secure server upload & verification queue
-    setTimeout(() => {
-      setDocuments(prev => prev.map(doc => {
-        if (doc.key === selectedDocKey) {
-          return {
-            ...doc,
-            status: 'PENDING',
-            submittedName: uploadFile.name,
-            submittedDate: new Date().toLocaleDateString()
-          };
-        }
-        return doc;
-      }));
+    const res = await cloudStorageService.uploadFile(
+      uploadFile,
+      uploadFile.name,
+      'verification-documents',
+      businessId
+    );
 
-      // If status was REJECTED or APPLICATION_RECEIVED, update to UNDER_REVIEW
-      if (['REJECTED', 'VERIFICATION_REQUIRED', 'APPLICATION_RECEIVED'].includes(localStatus)) {
-        setLocalStatus('UNDER_REVIEW');
-        if (onStatusUpdate) {
-          onStatusUpdate('UNDER_REVIEW');
-        }
-      }
-
-      addAuditLog({
-        action: 'VERIFICATION_SUBMISSION',
-        entityId: businessId,
-        entityType: businessType,
-        performedBy: user?.uid || 'MERCHANT',
-        performedByName: businessName,
-        details: `Submitted compliance document: ${uploadFile.name} (${selectedDocKey})`,
-        role: user?.role || 'MERCHANT',
-        result: 'SUCCESS',
-        metadata: {
-          businessId,
-          businessType,
-          docKey: selectedDocKey,
-          fileName: uploadFile.name,
-          fileSize: uploadFile.size
-        }
-      });
-
-      setUploadFile(null);
-      setUploadSuccess('Document successfully uploaded and queued for human compliance officer review.');
+    if (!res.success || !res.url) {
       setIsSubmitting(false);
-    }, 600);
+      setUploadError(res.error || 'Document upload failed. Please make sure you are signed in and try again.');
+      return;
+    }
+
+    setDocuments(prev => prev.map(doc => {
+      if (doc.key === selectedDocKey) {
+        return {
+          ...doc,
+          status: 'PENDING',
+          submittedName: uploadFile.name,
+          submittedDate: new Date().toLocaleDateString(),
+          submittedUrl: res.url,
+          submittedFileId: res.fileId
+        };
+      }
+      return doc;
+    }));
+
+    // If status was REJECTED or APPLICATION_RECEIVED, update to UNDER_REVIEW
+    if (['REJECTED', 'VERIFICATION_REQUIRED', 'APPLICATION_RECEIVED'].includes(localStatus)) {
+      setLocalStatus('UNDER_REVIEW');
+      if (onStatusUpdate) {
+        onStatusUpdate('UNDER_REVIEW');
+      }
+    }
+
+    addAuditLog({
+      action: 'VERIFICATION_SUBMISSION',
+      entityId: businessId,
+      entityType: businessType,
+      performedBy: user?.uid || 'MERCHANT',
+      performedByName: businessName,
+      details: `Submitted compliance document: ${uploadFile.name} (${selectedDocKey}) [${res.storageReference || res.url}]`,
+      role: user?.role || 'MERCHANT',
+      result: 'SUCCESS',
+      metadata: {
+        businessId,
+        businessType,
+        docKey: selectedDocKey,
+        fileName: uploadFile.name,
+        fileSize: res.sizeBytes,
+        fileId: res.fileId,
+        storageMode: 'supabase',
+        bucket: res.bucket
+      }
+    });
+
+    setUploadFile(null);
+    setUploadSuccess('Document uploaded securely to Supabase Storage and queued for compliance review.');
+    setIsSubmitting(false);
   };
 
   const isFullyApproved = localStatus === 'APPROVED';
@@ -341,10 +360,36 @@ export const VerificationCenter: React.FC<VerificationCenterProps> = ({
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5 leading-normal">{doc.description}</p>
                         {doc.submittedName && (
-                          <p className="text-[11px] font-bold text-slate-700 mt-2 flex items-center gap-1.5">
-                            <span className="text-slate-400">File:</span> {doc.submittedName}
-                            {doc.submittedDate && <span className="text-slate-400">({doc.submittedDate})</span>}
-                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <p className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                              <span className="text-slate-400">File:</span> {doc.submittedName}
+                              {doc.submittedDate && <span className="text-slate-400">({doc.submittedDate})</span>}
+                            </p>
+                            {doc.submittedUrl && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    cloudStorageService.openOrDownloadProtectedFile(doc.submittedUrl!, doc.submittedName, false);
+                                  }}
+                                  className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <Eye className="w-3 h-3" /> View
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    cloudStorageService.openOrDownloadProtectedFile(doc.submittedUrl!, doc.submittedName, true);
+                                  }}
+                                  className="px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <Download className="w-3 h-3" /> Download
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>

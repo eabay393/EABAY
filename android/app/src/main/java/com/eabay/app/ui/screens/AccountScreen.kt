@@ -2,6 +2,7 @@ package com.eabay.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,17 +19,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.eabay.app.data.EabayApiClient
+import com.eabay.app.model.UserSession
 import com.eabay.app.navigation.Screen
 import com.eabay.app.theme.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun AccountScreen(
+    session: UserSession?,
+    onSessionChange: (UserSession?) -> Unit,
     onNavigate: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedLang by remember { mutableStateOf("English") }
+
+    var isRegisterMode by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var fullName by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("+27 ") }
+    var isLoading by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -36,44 +53,201 @@ fun AccountScreen(
             .background(EabayBg),
         contentPadding = PaddingValues(16.dp)
     ) {
-        // User Profile Card
+        // User Profile or Firebase Auth Sign-In Card
         item {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+            if (session != null) {
+                val initials = session.displayName
+                    .split(" ")
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .joinToString("") { it.first().uppercase() }
+                    .ifBlank { "EA" }
+
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = EabaySurface),
+                    border = BorderStroke(1.dp, EabayBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(EabayNavy),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("DB", color = EabayGold, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(EabayNavy),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(initials, color = EabayGold, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(session.displayName, fontWeight = FontWeight.Black, fontSize = 16.sp, color = EabayTextPrimary)
+                                Text(session.email, fontSize = 12.sp, color = EabayTextSecondary)
+                                Text(
+                                    "UID: ${session.uid.take(10)}... • ${session.role.uppercase()}",
+                                    fontSize = 11.sp,
+                                    color = EabayGreen,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = { onSessionChange(null) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("SIGN OUT", fontWeight = FontWeight.Bold, color = EabayCrimson)
+                        }
                     }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Dawit Bekele", fontWeight = FontWeight.Black, fontSize = 16.sp, color = EabayTextPrimary)
-                        Text("+27 71 892 4110 • Customer", fontSize = 12.sp, color = EabayTextSecondary)
-                        Text("Johannesburg, Gauteng", fontSize = 11.sp, color = EabayGreen, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = EabaySurface),
+                    border = BorderStroke(1.dp, EabayBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            if (isRegisterMode) "CREATE EABAY ACCOUNT" else "SIGN IN TO EABAY",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 15.sp,
+                            color = EabayTextPrimary
+                        )
+                        Text(
+                            "Firebase Authentication required for order sync & receipt uploads",
+                            fontSize = 11.sp,
+                            color = EabayTextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        if (isRegisterMode) {
+                            OutlinedTextField(
+                                value = fullName,
+                                onValueChange = { fullName = it },
+                                label = { Text("Full Name") },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                label = { Text("Phone Number") },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                singleLine = true
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("Email Address") },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            singleLine = true
+                        )
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            singleLine = true
+                        )
+
+                        if (authError != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                color = EabayLightRose,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, EabayCrimson),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    authError!!,
+                                    color = EabayCrimson,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Button(
+                            enabled = !isLoading,
+                            onClick = {
+                                authError = null
+                                if (email.isBlank() || password.length < 6) {
+                                    authError = "Enter a valid email and password (6+ characters)."
+                                    return@Button
+                                }
+                                isLoading = true
+                                scope.launch {
+                                    val result = if (isRegisterMode) {
+                                        EabayApiClient.registerWithEmail(email, password, fullName, phone)
+                                    } else {
+                                        EabayApiClient.signInWithEmail(email, password)
+                                    }
+                                    isLoading = false
+                                    result.onSuccess { newSession ->
+                                        onSessionChange(newSession)
+                                        password = ""
+                                    }.onFailure { err ->
+                                        authError = err.message ?: "Authentication failed."
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = EabayGreen),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(
+                                    if (isRegisterMode) "CREATE ACCOUNT" else "SIGN IN",
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        TextButton(
+                            onClick = {
+                                isRegisterMode = !isRegisterMode
+                                authError = null
+                            },
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            Text(
+                                if (isRegisterMode) "Already have an account? Sign In" else "New to EABAY? Create Account",
+                                fontSize = 12.sp,
+                                color = EabayNavy,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        // Language Switcher (English, Amharic, Zulu)
+        // Language Switcher
         item {
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder),
+                border = BorderStroke(1.dp, EabayBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -98,7 +272,7 @@ fun AccountScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = if (isSelected) Color.White else EabayTextPrimary,
                                     modifier = Modifier.padding(vertical = 8.dp),
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -126,7 +300,7 @@ fun AccountScreen(
                         .clickable { onNavigate(route) },
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder)
+                    border = BorderStroke(1.dp, EabayBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp).fillMaxWidth(),
@@ -158,7 +332,7 @@ fun AccountScreen(
                         .clickable { onNavigate(route) },
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder)
+                    border = BorderStroke(1.dp, EabayBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp).fillMaxWidth(),
@@ -178,7 +352,7 @@ fun AccountScreen(
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF25D366).copy(alpha = 0.1f)),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF25D366)),
+                border = BorderStroke(1.dp, Color(0xFF25D366)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {

@@ -133,6 +133,7 @@ export type CommitVerifiedPaymentResult =
 export interface PersistentPaymentStore {
   upsertOrder(order: PersistedOrderRecord): Promise<void>;
   getOrder(orderId: string): Promise<PersistedOrderRecord | undefined>;
+  listOrdersByCustomer(customerId: string): Promise<PersistedOrderRecord[]>;
   isOrderFulfilled(orderId: string): Promise<boolean>;
   saveTransaction(tx: ServerPaymentTransaction): Promise<void>;
   getTransactionById(transactionId: string): Promise<ServerPaymentTransaction | undefined>;
@@ -607,6 +608,13 @@ export class SqlitePaymentStore implements PersistentPaymentStore {
     return this.rowToOrder(row);
   }
 
+  async listOrdersByCustomer(customerId: string): Promise<PersistedOrderRecord[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM server_orders WHERE customer_id = ? ORDER BY created_at DESC LIMIT 100')
+      .all(customerId) as Array<Record<string, any>>;
+    return rows.map((row) => this.rowToOrder(row)!).filter(Boolean);
+  }
+
   async isOrderFulfilled(orderId: string): Promise<boolean> {
     const lock = this.db
       .prepare('SELECT order_id FROM payment_order_locks WHERE order_id = ?')
@@ -674,8 +682,8 @@ export class SqlitePaymentStore implements PersistentPaymentStore {
 
   async getTransactionByReference(reference: string): Promise<ServerPaymentTransaction | undefined> {
     const row = this.db
-      .prepare('SELECT * FROM payment_transactions WHERE reference = ?')
-      .get(reference) as Record<string, any> | undefined;
+      .prepare('SELECT * FROM payment_transactions WHERE reference = ? OR provider_tx_id = ?')
+      .get(reference, reference) as Record<string, any> | undefined;
     return this.rowToTx(row);
   }
 
@@ -856,6 +864,10 @@ export class SqlitePaymentStore implements PersistentPaymentStore {
           .prepare(
             `UPDATE server_orders
              SET payment_status = 'PAID',
+                 order_status = CASE
+                   WHEN order_status IN ('PENDING_PAYMENT', 'AWAITING_PAYMENT') THEN 'CONFIRMED'
+                   ELSE order_status
+                 END,
                  fulfilled_at = ?,
                  updated_at = ?
              WHERE order_id = ?`
@@ -1308,6 +1320,38 @@ export class FirestoreSharedPaymentStore implements PersistentPaymentStore {
     };
   }
 
+  async listOrdersByCustomer(customerId: string): Promise<PersistedOrderRecord[]> {
+    const colRes = await fetchFirestoreCollectionStrict('server_orders', { pageSize: 200 });
+    if (!colRes.ok) {
+      throw new Error(`FirestoreSharedPaymentStore.listOrdersByCustomer failed: ${(colRes as { error: string }).error}`);
+    }
+    const docs = (colRes as { ok: true; docs: Array<Record<string, any>> }).docs;
+    return docs
+      .filter((d) => String(d.customerId || '') === customerId)
+      .map((d) => ({
+        orderId: String(d.orderId || d.id),
+        orderCollection: (d.orderCollection === 'card_orders' ? 'card_orders' : 'orders') as 'orders' | 'card_orders',
+        customerId: String(d.customerId || ''),
+        businessId: d.businessId ? String(d.businessId) : undefined,
+        businessType: d.businessType ? String(d.businessType) : undefined,
+        items: Array.isArray(d.items) ? d.items : [],
+        subtotal: Number(d.subtotal || 0),
+        deliveryFee: Number(d.deliveryFee || 0),
+        platformFee: Number(d.platformFee || 0),
+        discount: Number(d.discount || 0),
+        totalAmount: Number(d.totalAmount || 0),
+        currency: String(d.currency || 'ETB'),
+        orderStatus: String(d.orderStatus || 'NEW'),
+        paymentStatus: String(d.paymentStatus || 'PAYMENT_REQUIRED'),
+        pricingSource: String(d.pricingSource || 'SERVER_CATALOG_RECOMPUTED'),
+        rawOrder: (d.rawOrder as Record<string, any>) || d,
+        createdAt: Number(d.createdAt || 0),
+        updatedAt: Number(d.updatedAt || 0),
+        fulfilledAt: d.fulfilledAt ? Number(d.fulfilledAt) : undefined,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   async isOrderFulfilled(orderId: string): Promise<boolean> {
     const lockRes = await fetchFirestoreDocumentStrict('payment_order_locks', orderId);
     if (!lockRes.ok) {
@@ -1321,7 +1365,7 @@ export class FirestoreSharedPaymentStore implements PersistentPaymentStore {
   }
 
   async saveTransaction(tx: ServerPaymentTransaction): Promise<void> {
-    const res = await commitFirestoreAtomicWrites([
+    const writes: FirestoreAtomicWriteOp[] = [
       {
         type: 'UPSERT',
         collection: 'payment_transactions',
@@ -1334,7 +1378,16 @@ export class FirestoreSharedPaymentStore implements PersistentPaymentStore {
         docId: sanitizeDocId(tx.reference),
         data: { reference: tx.reference, transactionId: tx.transactionId },
       },
-    ]);
+    ];
+    if (tx.providerTxId) {
+      writes.push({
+        type: 'UPSERT',
+        collection: 'payment_transaction_refs',
+        docId: sanitizeDocId(tx.providerTxId),
+        data: { reference: tx.providerTxId, transactionId: tx.transactionId },
+      });
+    }
+    const res = await commitFirestoreAtomicWrites(writes);
     if (!res.committed) {
       throw new Error(`FirestoreSharedPaymentStore.saveTransaction failed: ${res.reason}`);
     }

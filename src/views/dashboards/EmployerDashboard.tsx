@@ -14,6 +14,7 @@ import {
 } from '../../types';
 import { JobMessagesModal } from '../../components/jobs/JobMessagesModal';
 import { BusinessSupportHub } from '../../components/support/BusinessSupportHub';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 export const EmployerDashboard: React.FC = () => {
   const { 
@@ -635,13 +636,19 @@ export const EmployerDashboard: React.FC = () => {
                         </button>
 
                         <button
-                          onClick={() => {
-                            if (confirm(`Delete job "${job.title}"?`)) {
+                          onClick={async () => {
+                            const confirmed = await confirmUserAction({
+                              title: 'Delete Job Listing',
+                              message: `Delete job "${job.title}"?`,
+                              confirmLabel: 'Delete',
+                              destructive: true,
+                            });
+                            if (confirmed) {
                               deleteJob(job.id);
                               showToast('Job listing deleted');
                             }
                           }}
-                          className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all"
+                          className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all cursor-pointer"
                           title="Delete Job"
                         >
                           <Trash2 className="w-4 h-4" />

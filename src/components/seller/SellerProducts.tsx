@@ -2,10 +2,13 @@ import React, { useState } from 'react';
 import { 
   Plus, Search, Edit2, Trash2, CheckCircle2, AlertCircle, 
   Eye, EyeOff, Layers, Image as ImageIcon, X, DollarSign, 
-  Boxes, Star, Filter, ArrowUpDown, ChevronDown
+  Boxes, Star, Filter, ArrowUpDown, ChevronDown, Upload
 } from 'lucide-react';
 import { Product, ProductOptionGroup, ProductAddon, ProductStatus, ProductCategory, SellingMode } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService, extractStorageFileId } from '../../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface SellerProductsProps {
   shopId: string;
@@ -56,6 +59,10 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
     'https://images.unsplash.com/photo-1559525839-b184a4d698c7?q=80&w=800&auto=format&fit=crop'
   ]);
   const [newImageUrl, setNewImageUrl] = useState('');
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [imageUploadProgress, setImageUploadProgress] = useState(0);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const [imageUploadSuccess, setImageUploadSuccess] = useState<string | null>(null);
 
   // Options & Addons state
   const [formOptions, setFormOptions] = useState<ProductOptionGroup[]>([]);
@@ -129,8 +136,44 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
     setNewImageUrl('');
   };
 
-  const handleRemoveImage = (index: number) => {
+  const handleUploadProductImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setIsUploadingImage(true);
+    setImageUploadProgress(0);
+    setImageUploadError(null);
+    setImageUploadSuccess(null);
+    const uploadedUrls: string[] = [];
+    for (const file of Array.from(files)) {
+      const res = await cloudStorageService.uploadFile(file, file.name, 'product-images', {
+        entityId: shopId,
+        entityType: 'seller_product_image',
+        onProgress: setImageUploadProgress,
+      });
+      if (res.success && res.url) {
+        uploadedUrls.push(res.url);
+      } else {
+        setImageUploadError(res.error || `Failed to upload ${file.name}`);
+      }
+    }
+    const DEFAULT_PLACEHOLDER = 'https://images.unsplash.com/photo-1559525839-b184a4d698c7?q=80&w=800&auto=format&fit=crop';
+    if (uploadedUrls.length > 0) {
+      setFormImages(prev => {
+        const withoutDefaultPlaceholder = prev.filter(url => url !== DEFAULT_PLACEHOLDER);
+        return [...withoutDefaultPlaceholder, ...uploadedUrls];
+      });
+      setImageUploadSuccess(`Uploaded ${uploadedUrls.length} product image${uploadedUrls.length > 1 ? 's' : ''} to Supabase.`);
+    }
+    setIsUploadingImage(false);
+    e.target.value = '';
+  };
+
+  const handleRemoveImage = async (index: number) => {
+    const targetUrl = formImages[index];
     setFormImages(formImages.filter((_, idx) => idx !== index));
+    if (targetUrl && (extractStorageFileId(targetUrl) || targetUrl.includes('/storage/v1/object/') || targetUrl.startsWith('supabase://'))) {
+      await cloudStorageService.deleteFile(targetUrl).catch(() => {});
+    }
   };
 
   const handleAddOptionGroup = () => {
@@ -245,8 +288,14 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
     setIsFormModalOpen(false);
   };
 
-  const handleDelete = (product: Product) => {
-    if (window.confirm(`Are you sure you want to delete "${product.name}"?`)) {
+  const handleDelete = async (product: Product) => {
+    const confirmed = await confirmUserAction({
+      title: 'Delete Product',
+      message: `Are you sure you want to delete "${product.name}"?`,
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (confirmed) {
       deleteProduct(product.id);
     }
   };
@@ -709,22 +758,42 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
                 <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
                   Product Images
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <label className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isUploadingImage ? 'Uploading...' : 'Upload Image Files'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      multiple
+                      disabled={isUploadingImage}
+                      onChange={handleUploadProductImages}
+                      className="hidden"
+                    />
+                  </label>
                   <input
                     type="url"
                     value={newImageUrl}
                     onChange={e => setNewImageUrl(e.target.value)}
-                    placeholder="Paste image URL (https://...)"
-                    className="flex-1 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
+                    placeholder="Or paste image URL (https://...)"
+                    className="flex-1 min-w-[180px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                   <button
                     type="button"
                     onClick={handleAddImage}
                     className="px-4 py-2 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-900"
                   >
-                    Add Image
+                    Add URL
                   </button>
                 </div>
+
+                <StorageUploadStatus
+                  uploading={isUploadingImage}
+                  progress={imageUploadProgress}
+                  label="Optimizing & uploading product images..."
+                  error={imageUploadError}
+                  successMessage={imageUploadSuccess}
+                />
 
                 {/* Images List */}
                 <div className="flex flex-wrap gap-2 pt-1">

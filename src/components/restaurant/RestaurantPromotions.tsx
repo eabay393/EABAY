@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Percent, Plus, Trash2, Tag, Calendar, CheckCircle2, XCircle, Megaphone } from 'lucide-react';
 import { Promotion, Restaurant } from '../../types';
 import { MerchantAdvertisingPanel } from '../merchant/MerchantAdvertisingPanel';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface Props {
   restaurant: Restaurant;
@@ -144,12 +145,18 @@ export const RestaurantPromotions: React.FC<Props> = ({
                   <Calendar className="w-3.5 h-3.5" /> Valid until {new Date(promo.endDate || Date.now()).toLocaleDateString()}
                 </span>
                 <button
-                  onClick={() => {
-                    if (window.confirm(`Delete voucher ${promo.code}?`)) {
+                  onClick={async () => {
+                    const confirmed = await confirmUserAction({
+                      title: 'Delete Voucher',
+                      message: `Delete voucher ${promo.code}?`,
+                      confirmLabel: 'Delete',
+                      destructive: true,
+                    });
+                    if (confirmed) {
                       onDeletePromotion(promo.id);
                     }
                   }}
-                  className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition-colors"
+                  className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>

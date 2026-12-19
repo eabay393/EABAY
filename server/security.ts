@@ -61,19 +61,35 @@ const VALID_SERVER_ADMIN_ROLES: ServerAdminRole[] = [
   'CONTENT_ADMIN',
 ];
 
-function loadFirebaseProjectId(): string {
+function cleanFirebaseEnv(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^[,\s]+|[,\s]+$/g, '')
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
+export function loadFirebaseProjectId(): string {
+  let fileProjectId = '';
   try {
     const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
       const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (parsed?.projectId && typeof parsed.projectId === 'string') {
-        return parsed.projectId.trim();
+        fileProjectId = parsed.projectId.trim();
       }
     }
   } catch {
-    // Fallback to env below
+    // Fallback below
   }
-  return (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+
+  const envProjectId = cleanFirebaseEnv(
+    process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID
+  );
+  if (fileProjectId) {
+    return fileProjectId;
+  }
+  return envProjectId;
 }
 
 export const ACTIVE_FIREBASE_PROJECT_ID = loadFirebaseProjectId();
@@ -157,7 +173,7 @@ export async function verifyFirebaseIdToken(
     throw new Error('Unsupported or missing token signing algorithm/key ID');
   }
 
-  const projectId = options.projectId || ACTIVE_FIREBASE_PROJECT_ID;
+  const projectId = options.projectId || loadFirebaseProjectId();
   if (!projectId) {
     throw new Error('Firebase project ID is not configured on the server');
   }

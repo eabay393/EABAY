@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { FinancePaymentStatus, PaymentRecord } from '../../types';
+import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
 
 export const AdminPaymentsPanel: React.FC = () => {
   const { 
@@ -206,10 +207,10 @@ export const AdminPaymentsPanel: React.FC = () => {
               onChange={(e) => setProviderFilter(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="ALL">All Providers & Methods</option>
+              <option value="ALL">All Providers &amp; Methods</option>
               <option value="CASH">Cash Payments</option>
               <option value="BANK_TRANSFER">Bank Transfers</option>
-              <option value="payfast">PayFast Gateway</option>
+              <option value="DIRECT_TRANSFER">Direct Merchant Transfers</option>
               <option value="kazang">Kazang Voucher</option>
               <option value="manual_bank_transfer">Manual Bank Transfer</option>
             </select>
@@ -382,11 +383,10 @@ export const AdminPaymentsPanel: React.FC = () => {
                 <div className="space-y-1">
                   <p className="font-bold text-slate-700">Submitted Proof of Transfer:</p>
                   <div className="p-2 border border-slate-200 rounded-xl bg-slate-50 text-center">
-                    <img 
-                      src={selectedProofPayment.proofUrl} 
-                      alt="Payment Receipt" 
+                    <ProtectedFilePreview
+                      fileUrl={selectedProofPayment.proofUrl}
+                      alt="Payment Receipt"
                       className="max-h-48 mx-auto rounded-lg object-contain"
-                      referrerPolicy="no-referrer"
                     />
                   </div>
                 </div>

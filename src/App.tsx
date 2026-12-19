@@ -52,9 +52,9 @@ import { AdminDashboard } from './views/dashboards/AdminDashboard';
 import { useAppStore } from './store/useAppStore';
 import { useTranslation } from './lib/i18n';
 import { onAuthStateChanged } from 'firebase/auth';
-import { auth, db } from './lib/firebase';
-import { doc, getDoc } from 'firebase/firestore';
+import { auth } from './lib/firebase';
 import { verifyServerAdminAccess } from './lib/authHeaders';
+import { syncSupabaseAuthClaim, upsertFirebaseUserProfile } from './lib/authHelpers';
 
 import { PrivacyStoryCenter } from './components/account/PrivacyStoryCenter';
 import { APIProvider } from '@vis.gl/react-google-maps';
@@ -62,6 +62,23 @@ import { getGoogleMapsApiKey, fetchGoogleMapsApiKey } from './lib/maps/googleMap
 import { GeminiAssistantModal } from './components/ai/GeminiAssistantModal';
 import { PaymentGiveawayModal } from './components/giveaway/PaymentGiveawayModal';
 import { PWAInstallModal } from './components/common/PWAInstallModal';
+import { AppFeedbackHost } from './components/common/AppFeedbackHost';
+import { CheckoutCallbackView, readCheckoutCallbackParams } from './components/payments/CheckoutCallbackView';
+
+function normalizePartnerRole(role?: string | null): string {
+  switch (role) {
+    case 'restaurant_owner':
+      return 'restaurant';
+    case 'hotel_manager':
+      return 'hotel';
+    case 'service_provider':
+      return 'service';
+    case 'printer':
+      return 'printing';
+    default:
+      return role || 'customer';
+  }
+}
 
 const PlaceholderView: React.FC<{title: string}> = ({ title }) => (
   <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center animate-in fade-in duration-500">
@@ -101,6 +118,7 @@ export default function App() {
   } = useAppStore();
 
   const { direction, isRtl } = useTranslation(language);
+  const [callbackParams, setCallbackParams] = React.useState(() => readCheckoutCallbackParams());
 
   // Google Maps Platform Integration & Quota Handling
   const [mapsApiKey, setMapsApiKey] = React.useState<string>(() => getGoogleMapsApiKey());
@@ -141,45 +159,24 @@ export default function App() {
 
       if (firebaseUser) {
         const adminVerificationPromise = verifyServerAdminAccess(firebaseUser);
+        void syncSupabaseAuthClaim(firebaseUser);
         try {
-          const docRef = doc(db, 'users', firebaseUser.uid);
-          const docSnap = await getDoc(docRef);
+          const profile = await upsertFirebaseUserProfile(firebaseUser);
           if (currentSeq !== authSequence) return;
-          
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-            const safeRole = data.role === 'admin' ? 'customer' : (data.role || 'customer');
-            setUser({
-              uid: firebaseUser.uid,
-              email: firebaseUser.email || '',
-              displayName: data.displayName || firebaseUser.displayName || 'User',
-              role: safeRole,
-              status: data.status,
-              profileCompleted: data.profileCompleted,
-              createdAt: typeof data.createdAt?.toMillis === 'function' ? data.createdAt.toMillis() : (data.createdAt || Date.now()),
-              photoURL: data.photoURL || firebaseUser.photoURL || undefined,
-            });
-            if (data.preferredLanguage) {
-              setLanguage(data.preferredLanguage);
-            }
-          } else {
-            setUser({
-              uid: firebaseUser.uid,
-              email: firebaseUser.email || '',
-              displayName: firebaseUser.displayName || 'User',
-              role: 'customer',
-              createdAt: Date.now()
-            });
+          setUser(profile);
+          if (profile.preferredLanguage) {
+            setLanguage(profile.preferredLanguage);
           }
         } catch (error) {
           if (currentSeq !== authSequence) return;
-          console.warn("Could not reach Firestore user doc, using fallback auth profile:", error);
+          console.error('Could not sync Firestore user profile:', error);
           setUser({
             uid: firebaseUser.uid,
             email: firebaseUser.email || '',
-            displayName: firebaseUser.displayName || 'User',
+            displayName: firebaseUser.displayName || 'Customer',
             role: 'customer',
-            createdAt: Date.now()
+            photoURL: firebaseUser.photoURL || undefined,
+            createdAt: Date.now(),
           });
         }
 
@@ -247,12 +244,14 @@ export default function App() {
           </div>
           <AdminDashboard />
           <AuthModal />
+          <AppFeedbackHost />
         </div>
       </APIProvider>
     );
   }
 
-  const isBusinessUser = user && user.role !== 'customer' && user.role !== 'admin';
+  const normalizedRole = normalizePartnerRole(user?.role);
+  const isBusinessUser = Boolean(user && normalizedRole !== 'customer' && normalizedRole !== 'admin');
   const showBusinessDashboard = isBusinessUser && activeTab === 'business_dashboard';
 
   if (showBusinessDashboard) {
@@ -290,14 +289,15 @@ export default function App() {
               ← Switch to Customer Marketplace
             </button>
           </div>
-          {user.role === 'restaurant' && <RestaurantDashboard />}
-          {user.role === 'seller' && <SellerDashboard />}
-          {user.role === 'rider' && <RiderDashboard />}
-          {user.role === 'hotel' && <HotelDashboard />}
-          {user.role === 'service' && <ServiceDashboard />}
-          {user.role === 'employer' && <EmployerDashboard />}
-          {user.role === 'printing' && <PrintingDashboard />}
+          {normalizedRole === 'restaurant' && <RestaurantDashboard />}
+          {normalizedRole === 'seller' && <SellerDashboard />}
+          {normalizedRole === 'rider' && <RiderDashboard />}
+          {normalizedRole === 'hotel' && <HotelDashboard />}
+          {normalizedRole === 'service' && <ServiceDashboard />}
+          {normalizedRole === 'employer' && <EmployerDashboard />}
+          {normalizedRole === 'printing' && <PrintingDashboard />}
           <AuthModal />
+          <AppFeedbackHost />
           {isNotificationsModalOpen && (
             <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in">
               <div className="w-full max-w-2xl bg-white rounded-3xl overflow-hidden shadow-2xl">
@@ -336,7 +336,7 @@ export default function App() {
           <div className="bg-emerald-800 text-white px-4 py-1.5 flex items-center justify-between text-xs font-bold">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-emerald-300 animate-ping"></span>
-            <span>Signed in as Verified {user.role.toUpperCase()}</span>
+            <span>Partner Account: {normalizedRole.toUpperCase()}</span>
           </div>
           <button
             onClick={() => setActiveTab('business_dashboard')}
@@ -360,7 +360,11 @@ export default function App() {
       <Header />
       
       <main className="min-h-[calc(100vh-130px)] pb-24 lg:pb-0 w-full max-w-full overflow-x-hidden">
-        {activeTab === 'home' && <HomeView />}
+        {callbackParams ? (
+          <CheckoutCallbackView params={callbackParams} onDismiss={() => setCallbackParams(null)} />
+        ) : (
+          <>
+            {activeTab === 'home' && <HomeView />}
         {activeTab === 'search' && <SearchView />}
         
         {/* Food Flow */}
@@ -427,14 +431,14 @@ export default function App() {
         )}
         {activeTab === 'business_dashboard' && (
           <div className="max-w-5xl mx-auto p-4 sm:p-6 pt-6 sm:pt-8">
-            {user?.role === 'restaurant' && <RestaurantDashboard />}
-            {user?.role === 'seller' && <SellerDashboard />}
-            {user?.role === 'rider' && <RiderDashboard />}
-            {user?.role === 'hotel' && <HotelDashboard />}
-            {user?.role === 'service' && <ServiceDashboard />}
-            {user?.role === 'employer' && <EmployerDashboard />}
-            {user?.role === 'printing' && <PrintingDashboard />}
-            {(!user || user.role === 'customer') && <BusinessSetupView />}
+            {normalizedRole === 'restaurant' && <RestaurantDashboard />}
+            {normalizedRole === 'seller' && <SellerDashboard />}
+            {normalizedRole === 'rider' && <RiderDashboard />}
+            {normalizedRole === 'hotel' && <HotelDashboard />}
+            {normalizedRole === 'service' && <ServiceDashboard />}
+            {normalizedRole === 'employer' && <EmployerDashboard />}
+            {normalizedRole === 'printing' && <PrintingDashboard />}
+            {(!user || normalizedRole === 'customer') && <BusinessSetupView />}
           </div>
         )}
         {activeTab === 'business_setup' && <BusinessSetupView />}
@@ -458,6 +462,8 @@ export default function App() {
               </div>
             )}
           </div>
+        )}
+          </>
         )}
       </main>
 
@@ -495,6 +501,7 @@ export default function App() {
 
       {/* PWA Download / Installation Modal */}
       <PWAInstallModal />
+      <AppFeedbackHost />
     </div>
     </APIProvider>
   );

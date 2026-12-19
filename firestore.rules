@@ -55,11 +55,51 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
     }
 
+    function isRestaurantOwnerAfter(restaurantId) {
+      return restaurantId is string
+        && isValidId(restaurantId)
+        && existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId))
+        && getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
+    }
+
     function isShopOwner(shopId) {
       return shopId is string
         && isValidId(shopId)
         && exists(/databases/$(database)/documents/shops/$(shopId))
         && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    }
+
+    function isShopOwnerAfter(shopId) {
+      return shopId is string
+        && isValidId(shopId)
+        && existsAfter(/databases/$(database)/documents/shops/$(shopId))
+        && getAfter(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserFields(data) {
+      return (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150))
+        && (!('name' in data) || (data.name is string && data.name.size() <= 150))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2048))
+        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 150))
+        && (!('businessType' in data) || (data.businessType is string && data.businessType.size() <= 100))
+        && (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage.size() <= 16))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 100))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 120))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300));
+    }
+
+    function isValidUserPII(data) {
+      return (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 100))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 120))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300));
     }
 
     function fieldUnchanged(fieldName) {
@@ -124,8 +164,7 @@ service cloud.firestore {
         && isValidNonAdminRole(request.resource.data)
         && noAdminEscalationFlags(request.resource.data)
         && (!('status' in request.resource.data) || request.resource.data.status in ['APPLICATION_RECEIVED', 'UNDER_REVIEW', 'APPROVED'])
-        && (!('email' in request.resource.data) || (request.resource.data.email is string && request.resource.data.email.size() <= 254))
-        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 150));
+        && isValidUserFields(request.resource.data);
       allow update: if isVerifiedAdmin() || (
         isOwner(userId)
         && isValidId(userId)
@@ -134,10 +173,27 @@ service cloud.firestore {
         && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
         && fieldUnchanged('createdAt')
         && (!(resource.data.get('status', '') in ['SUSPENDED', 'REJECTED']) || request.resource.data.get('status', '') == resource.data.get('status', ''))
-        && (!('email' in request.resource.data) || (request.resource.data.email is string && request.resource.data.email.size() <= 254))
-        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 150))
+        && isValidUserFields(request.resource.data)
       );
       allow delete: if isVerifiedAdmin();
+
+      match /private/{docId} {
+        allow get, list: if isOwner(userId) || isVerifiedAdmin();
+        allow create, update: if (isOwner(userId) || isVerifiedAdmin())
+          && isValidId(docId)
+          && isValidUserPII(request.resource.data);
+        allow delete: if isOwner(userId) || isVerifiedAdmin();
+      }
+
+      match /public/{docId} {
+        allow get: if isSignedIn();
+        allow list: if false;
+        allow create, update: if (isOwner(userId) || isVerifiedAdmin())
+          && isValidId(docId)
+          && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 150))
+          && (!('photoURL' in request.resource.data) || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 2048));
+        allow delete: if isOwner(userId) || isVerifiedAdmin();
+      }
     }
 
     // =========================================================================
@@ -197,7 +253,7 @@ service cloud.firestore {
         isSignedIn()
         && isValidId(categoryId)
         && 'restaurantId' in request.resource.data
-        && isRestaurantOwner(request.resource.data.restaurantId)
+        && (isRestaurantOwner(request.resource.data.restaurantId) || isRestaurantOwnerAfter(request.resource.data.restaurantId))
         && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
         && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 120))
       );
@@ -229,7 +285,7 @@ service cloud.firestore {
         isSignedIn()
         && isValidId(itemId)
         && 'restaurantId' in request.resource.data
-        && isRestaurantOwner(request.resource.data.restaurantId)
+        && (isRestaurantOwner(request.resource.data.restaurantId) || isRestaurantOwnerAfter(request.resource.data.restaurantId))
         && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
         && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200))
         && (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0))
@@ -263,7 +319,7 @@ service cloud.firestore {
         isSignedIn()
         && isValidId(productId)
         && 'shopId' in request.resource.data
-        && isShopOwner(request.resource.data.shopId)
+        && (isShopOwner(request.resource.data.shopId) || isShopOwnerAfter(request.resource.data.shopId))
         && (!('sellerId' in request.resource.data) || request.resource.data.sellerId == request.auth.uid)
         && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
         && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200))
@@ -395,7 +451,9 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(teacherId)
         && request.resource.data.userId == request.auth.uid
-        && (!('verified' in request.resource.data) || request.resource.data.verified == false);
+        && (!('verified' in request.resource.data) || request.resource.data.verified == false)
+        && (!('fullName' in request.resource.data) || (request.resource.data.fullName is string && request.resource.data.fullName.size() <= 150))
+        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 2000));
       allow update: if isVerifiedAdmin() || (
         isSignedIn()
         && isValidId(teacherId)
@@ -403,6 +461,8 @@ service cloud.firestore {
         && request.resource.data.userId == resource.data.userId
         && fieldUnchanged('createdAt')
         && (!('verified' in request.resource.data) || request.resource.data.verified == resource.data.get('verified', false))
+        && (!('fullName' in request.resource.data) || (request.resource.data.fullName is string && request.resource.data.fullName.size() <= 150))
+        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 2000))
       );
       allow delete: if isVerifiedAdmin();
     }
@@ -414,7 +474,8 @@ service cloud.firestore {
         && request.resource.data.studentId == request.auth.uid
         && request.resource.data.rating is number
         && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5;
+        && request.resource.data.rating <= 5
+        && (!('comment' in request.resource.data) || (request.resource.data.comment is string && request.resource.data.comment.size() <= 2000));
       allow update: if isVerifiedAdmin() || (
         isSignedIn()
         && isValidId(reviewId)
@@ -425,6 +486,7 @@ service cloud.firestore {
         && request.resource.data.rating is number
         && request.resource.data.rating >= 1
         && request.resource.data.rating <= 5
+        && (!('comment' in request.resource.data) || (request.resource.data.comment is string && request.resource.data.comment.size() <= 2000))
       );
       allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
     }
@@ -433,13 +495,17 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if isSignedIn()
         && isValidId(postId)
-        && request.resource.data.authorId == request.auth.uid;
+        && request.resource.data.authorId == request.auth.uid
+        && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200))
+        && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 5000));
       allow update: if isVerifiedAdmin() || (
         isSignedIn()
         && isValidId(postId)
         && resource.data.authorId == request.auth.uid
         && request.resource.data.authorId == resource.data.authorId
         && fieldUnchanged('createdAt')
+        && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200))
+        && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 5000))
       );
       allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.authorId == request.auth.uid);
     }
@@ -679,6 +745,53 @@ service cloud.firestore {
     match /ledgerEntries/{entryId} {
       allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.businessOwnerId == request.auth.uid);
       allow write: if isVerifiedAdmin();
+    }
+
+    // =========================================================================
+    // Persistent Supabase Storage File References (Owner + Admin Scoped)
+    // =========================================================================
+    match /storage_files/{fileId} {
+      allow get: if isVerifiedAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow list: if isVerifiedAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedAdmin() || (
+        isSignedIn()
+        && isValidId(fileId)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.bucket in [
+          'product-images',
+          'restaurant-images',
+          'business-banners',
+          'profile-images',
+          'application-media',
+          'private-documents',
+          'payment-receipts',
+          'verification-documents',
+          'printing-files'
+        ]
+        && request.resource.data.objectPath is string
+        && request.resource.data.objectPath.size() >= 3
+        && request.resource.data.objectPath.size() <= 512
+        && request.resource.data.filename is string
+        && request.resource.data.filename.size() >= 1
+        && request.resource.data.filename.size() <= 200
+        && request.resource.data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']
+        && request.resource.data.sizeBytes is number
+        && request.resource.data.sizeBytes > 0
+        && request.resource.data.sizeBytes <= 15728640
+        && request.resource.data.isPrivate is bool
+        && request.resource.data.status in ['ACTIVE', 'REPLACED', 'DELETED']
+      );
+      allow update: if isVerifiedAdmin() || (
+        isSignedIn()
+        && isValidId(fileId)
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && fieldUnchanged('bucket')
+        && fieldUnchanged('objectPath')
+        && fieldUnchanged('createdAt')
+        && request.resource.data.status in ['ACTIVE', 'REPLACED', 'DELETED']
+      );
+      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
     }
   }
 }

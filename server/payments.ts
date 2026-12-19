@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { PersistentPaymentStore } from './paymentStore';
+import type { PersistentPaymentStore, PersistedOrderRecord } from './paymentStore';
 import {
   assertNoProductionDemoFallbackAttempt,
   createDefaultCatalogLookup,
@@ -114,6 +114,19 @@ export function isGatewayIntegrationSupported(gatewayId: string): boolean {
   return SUPPORTED_ONLINE_GATEWAY_IDS.has(g);
 }
 
+function getCleanEnv(key: string): string {
+  const raw = process.env[key];
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function getMissingGatewayEnvVars(gatewayId: string): string[] {
   const g = normalizeGatewayId(gatewayId);
   if (!isGatewayIntegrationSupported(g)) {
@@ -121,23 +134,23 @@ export function getMissingGatewayEnvVars(gatewayId: string): string[] {
   }
   switch (g) {
     case 'paystack':
-      return process.env.PAYSTACK_SECRET_KEY ? [] : ['PAYSTACK_SECRET_KEY'];
+      return getCleanEnv('PAYSTACK_SECRET_KEY') ? [] : ['PAYSTACK_SECRET_KEY'];
     case 'chapa':
-      return process.env.CHAPA_SECRET_KEY ? [] : ['CHAPA_SECRET_KEY'];
+      return getCleanEnv('CHAPA_SECRET_KEY') ? [] : ['CHAPA_SECRET_KEY'];
     case 'flutterwave':
-      return process.env.FLUTTERWAVE_SECRET_KEY ? [] : ['FLUTTERWAVE_SECRET_KEY'];
+      return getCleanEnv('FLUTTERWAVE_SECRET_KEY') ? [] : ['FLUTTERWAVE_SECRET_KEY'];
     case 'payfast': {
       const missing: string[] = [];
-      if (!process.env.PAYFAST_MERCHANT_ID) missing.push('PAYFAST_MERCHANT_ID');
-      if (!process.env.PAYFAST_MERCHANT_KEY) missing.push('PAYFAST_MERCHANT_KEY');
+      if (!getCleanEnv('PAYFAST_MERCHANT_ID')) missing.push('PAYFAST_MERCHANT_ID');
+      if (!getCleanEnv('PAYFAST_MERCHANT_KEY')) missing.push('PAYFAST_MERCHANT_KEY');
       return missing;
     }
     case 'card_online': {
       const hasProcessor = Boolean(
-        process.env.PAYSTACK_SECRET_KEY ||
-          process.env.FLUTTERWAVE_SECRET_KEY ||
-          process.env.CHAPA_SECRET_KEY ||
-          (process.env.PAYFAST_MERCHANT_ID && process.env.PAYFAST_MERCHANT_KEY)
+        getCleanEnv('PAYSTACK_SECRET_KEY') ||
+          getCleanEnv('FLUTTERWAVE_SECRET_KEY') ||
+          getCleanEnv('CHAPA_SECRET_KEY') ||
+          (getCleanEnv('PAYFAST_MERCHANT_ID') && getCleanEnv('PAYFAST_MERCHANT_KEY'))
       );
       return hasProcessor
         ? []
@@ -254,6 +267,107 @@ function currenciesMatch(expected: string, received: string): boolean {
   return expected.trim().toUpperCase() === String(received || '').trim().toUpperCase();
 }
 
+function formatGatewayErrorMessage(rawMessage: unknown, fallback: string): string {
+  if (typeof rawMessage === 'string' && rawMessage.trim()) {
+    return rawMessage.trim();
+  }
+  if (rawMessage && typeof rawMessage === 'object') {
+    const parts: string[] = [];
+    for (const [k, v] of Object.entries(rawMessage as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        parts.push(`${k}: ${v.map((x) => String(x)).join(', ')}`);
+      } else if (v !== undefined && v !== null) {
+        parts.push(`${k}: ${String(v)}`);
+      }
+    }
+    if (parts.length > 0) return parts.join('; ');
+  }
+  return fallback;
+}
+
+function resolveAppBaseUrl(requestOrigin?: string): string {
+  const configuredAppUrl = getCleanEnv('APP_URL');
+  const candidates = [configuredAppUrl, requestOrigin || ''];
+  for (const raw of candidates) {
+    if (!raw || raw === 'MY_APP_URL') continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  return 'http://localhost:3000';
+}
+
+function resolveSafeCallbackUrl(rawCallbackUrl: string | undefined, appBaseUrl: string): string {
+  const defaultCallback = `${appBaseUrl}/checkout/callback`;
+  if (!rawCallbackUrl || typeof rawCallbackUrl !== 'string') {
+    return defaultCallback;
+  }
+  try {
+    const parsed = new URL(rawCallbackUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return defaultCallback;
+    }
+    const allowedOrigins = new Set<string>([appBaseUrl]);
+    const configuredAppUrl = getCleanEnv('APP_URL');
+    if (configuredAppUrl && configuredAppUrl !== 'MY_APP_URL') {
+      try {
+        allowedOrigins.add(new URL(configuredAppUrl).origin);
+      } catch {
+        // ignore
+      }
+    }
+    for (const corsOrigin of getCleanEnv('CORS_ORIGINS').split(',').map((s) => s.trim()).filter(Boolean)) {
+      try {
+        allowedOrigins.add(new URL(corsOrigin).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(parsed.origin);
+    if (!isLocalhost && !allowedOrigins.has(parsed.origin)) {
+      return defaultCallback;
+    }
+    return parsed.toString();
+  } catch {
+    return defaultCallback;
+  }
+}
+
+function splitCustomerFullName(rawName?: string): { firstName: string; lastName: string } {
+  const clean = String(rawName || 'EABAY Customer').trim().replace(/\s+/g, ' ');
+  const parts = clean.split(' ').filter(Boolean);
+  const firstName = (parts[0] || 'EABAY').slice(0, 50);
+  const lastName = (parts.slice(1).join(' ') || 'Customer').slice(0, 50);
+  return { firstName, lastName };
+}
+
+function sanitizeChapaDescription(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9 ._-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'EABAY Order';
+}
+
+function isChapaV2Key(secretKey: string): boolean {
+  const versionOverride = getCleanEnv('CHAPA_API_VERSION').toLowerCase();
+  if (versionOverride === 'v2') return true;
+  if (versionOverride === 'v1') return false;
+  return /^CHAPA_(TEST|LIVE)_PRIV_/i.test(secretKey.trim());
+}
+
+function extractChapaReferenceFromUrl(checkoutUrl: string): string | undefined {
+  try {
+    const parsed = new URL(checkoutUrl);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments[segments.length - 1];
+    return last && last.length >= 6 ? last : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function persistPendingPaymentToFirestoreIfConfigured(
   tx: ServerPaymentTransaction
 ): Promise<{ synced: boolean; error?: string }> {
@@ -312,6 +426,7 @@ export async function initializeProviderPayment(
     customerName?: string;
     customerPhone?: string;
     callbackUrl?: string;
+    requestOrigin?: string;
   },
   store: PersistentPaymentStore,
   options: {
@@ -552,24 +667,31 @@ export async function initializeProviderPayment(
   }
 
   const transactionId = `txn_${gateway}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-  const reference = `EABAY-${gateway.toUpperCase()}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  const callbackUrl = params.callbackUrl || `${process.env.APP_URL || 'http://localhost:3000'}/checkout/callback`;
-
-  let redirectUrl = '';
   let resolvedGateway = gateway;
   if (gateway === 'card_online') {
-    if (process.env.PAYSTACK_SECRET_KEY) resolvedGateway = 'paystack';
-    else if (process.env.FLUTTERWAVE_SECRET_KEY) resolvedGateway = 'flutterwave';
-    else if (process.env.CHAPA_SECRET_KEY) resolvedGateway = 'chapa';
-    else if (process.env.PAYFAST_MERCHANT_ID && process.env.PAYFAST_MERCHANT_KEY) resolvedGateway = 'payfast';
+    if (getCleanEnv('PAYSTACK_SECRET_KEY')) resolvedGateway = 'paystack';
+    else if (getCleanEnv('FLUTTERWAVE_SECRET_KEY')) resolvedGateway = 'flutterwave';
+    else if (getCleanEnv('CHAPA_SECRET_KEY')) resolvedGateway = 'chapa';
+    else if (getCleanEnv('PAYFAST_MERCHANT_ID') && getCleanEnv('PAYFAST_MERCHANT_KEY')) resolvedGateway = 'payfast';
   }
+
+  // Chapa v2 caps merchant_reference at 20 characters
+  const reference =
+    resolvedGateway === 'chapa'
+      ? `EB${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`.slice(0, 20)
+      : `EABAY-${gateway.toUpperCase()}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const appBaseUrl = resolveAppBaseUrl(params.requestOrigin);
+  const callbackUrl = resolveSafeCallbackUrl(params.callbackUrl, appBaseUrl);
+
+  let redirectUrl = '';
+  let providerTxId: string | undefined;
 
   try {
     if (resolvedGateway === 'paystack') {
       const response = await fetchImpl('https://api.paystack.co/transaction/initialize', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+          Authorization: `Bearer ${getCleanEnv('PAYSTACK_SECRET_KEY')}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -588,57 +710,136 @@ export async function initializeProviderPayment(
           body: {
             success: false,
             errorCode: 'PROVIDER_INITIALIZE_FAILED',
-            error: json?.message || 'Paystack rejected payment initialization.',
+            error: formatGatewayErrorMessage(json?.message, 'Paystack rejected payment initialization.'),
           },
         };
       }
       redirectUrl = json.data.authorization_url;
     } else if (resolvedGateway === 'chapa') {
-      const response = await fetchImpl('https://api.chapa.co/v1/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.CHAPA_SECRET_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          amount: amount.toFixed(2),
+      const chapaSecretKey = getCleanEnv('CHAPA_SECRET_KEY');
+      const useV2 = isChapaV2Key(chapaSecretKey);
+      const { firstName, lastName } = splitCustomerFullName(customerName);
+      const chapaReturnUrlObj = new URL(callbackUrl);
+      chapaReturnUrlObj.searchParams.set('tx_ref', reference);
+      const chapaWebhookUrl = `${appBaseUrl}/api/payments/webhook/chapa`;
+      const cleanPhone = String(customerPhone || '').replace(/[^\d+]/g, '').trim();
+
+      if (useV2) {
+        const chapaV2Payload: Record<string, any> = {
+          amount: Math.round(amount * 100),
           currency,
-          email: customerEmail || 'customer@eabay.app',
-          first_name: customerName || 'EABAY Customer',
-          phone_number: customerPhone,
-          tx_ref: reference,
-          callback_url: callbackUrl,
-          customization: { title: 'EABAY Order', description: `Order ${order.orderId}` },
-        }),
-      });
-      const json = (await response.json()) as any;
-      if (!response.ok || json?.status !== 'success' || !json?.data?.checkout_url) {
-        return {
-          httpStatus: 502,
-          body: {
-            success: false,
-            errorCode: 'PROVIDER_INITIALIZE_FAILED',
-            error: json?.message || 'Chapa rejected payment initialization.',
+          merchant_reference: reference,
+          callback_url: chapaWebhookUrl,
+          return_url: chapaReturnUrlObj.toString(),
+          customer: {
+            first_name: firstName,
+            last_name: lastName,
+            email: (customerEmail || 'customer@eabay.app').trim(),
+            ...(cleanPhone.length >= 7 ? { phone_number: cleanPhone } : {}),
+          },
+          customization: {
+            title: 'EABAY Order',
+            description: sanitizeChapaDescription(`Order ${order.orderId}`),
+          },
+          meta: {
+            orderId: order.orderId,
+            customerId,
+            transactionId,
           },
         };
+
+        const response = await fetchImpl('https://api.chapa.global/v2/payments/hosted', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${chapaSecretKey}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': transactionId,
+          },
+          body: JSON.stringify(chapaV2Payload),
+        });
+        const json = (await response.json()) as any;
+        const checkoutUrl = String(json?.data?.checkout_url || json?.checkout_url || '');
+        if (!response.ok || json?.status !== 'success' || !checkoutUrl) {
+          return {
+            httpStatus: 502,
+            body: {
+              success: false,
+              errorCode: 'PROVIDER_INITIALIZE_FAILED',
+              error: formatGatewayErrorMessage(json?.message, 'Chapa v2 rejected payment initialization.'),
+            },
+          };
+        }
+        redirectUrl = checkoutUrl;
+        providerTxId =
+          String(json?.data?.chapa_reference || json?.data?.reference || '').trim() ||
+          extractChapaReferenceFromUrl(checkoutUrl);
+      } else {
+        const chapaPayload: Record<string, any> = {
+          amount: amount.toFixed(2),
+          currency,
+          email: (customerEmail || 'customer@eabay.app').trim(),
+          first_name: firstName,
+          last_name: lastName,
+          tx_ref: reference,
+          callback_url: chapaWebhookUrl,
+          return_url: chapaReturnUrlObj.toString(),
+          customization: {
+            title: 'EABAY Order',
+            description: sanitizeChapaDescription(`Order ${order.orderId}`),
+          },
+          meta: {
+            orderId: order.orderId,
+            customerId,
+            transactionId,
+          },
+        };
+        if (cleanPhone.length >= 7) {
+          chapaPayload.phone_number = cleanPhone;
+        }
+
+        const response = await fetchImpl('https://api.chapa.co/v1/transaction/initialize', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${chapaSecretKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(chapaPayload),
+        });
+        const json = (await response.json()) as any;
+        if (!response.ok || json?.status !== 'success' || !json?.data?.checkout_url) {
+          return {
+            httpStatus: 502,
+            body: {
+              success: false,
+              errorCode: 'PROVIDER_INITIALIZE_FAILED',
+              error: formatGatewayErrorMessage(json?.message, 'Chapa rejected payment initialization.'),
+            },
+          };
+        }
+        redirectUrl = String(json.data.checkout_url);
       }
-      redirectUrl = json.data.checkout_url;
     } else if (resolvedGateway === 'flutterwave') {
+      const flwRedirectUrl = new URL(callbackUrl);
+      flwRedirectUrl.searchParams.set('gateway', 'flutterwave');
       const response = await fetchImpl('https://api.flutterwave.com/v3/payments', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}`,
+          Authorization: `Bearer ${getCleanEnv('FLUTTERWAVE_SECRET_KEY')}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           tx_ref: reference,
           amount,
           currency,
-          redirect_url: callbackUrl,
+          redirect_url: flwRedirectUrl.toString(),
           customer: {
             email: customerEmail || 'customer@eabay.app',
             name: customerName || 'EABAY Customer',
-            phonenumber: customerPhone,
+            ...(customerPhone ? { phonenumber: customerPhone } : {}),
+          },
+          customizations: {
+            title: 'EABAY Order',
+            description: sanitizeChapaDescription(`Order ${order.orderId}`),
           },
           meta: { orderId: order.orderId, customerId, transactionId },
         }),
@@ -650,22 +851,22 @@ export async function initializeProviderPayment(
           body: {
             success: false,
             errorCode: 'PROVIDER_INITIALIZE_FAILED',
-            error: json?.message || 'Flutterwave rejected payment initialization.',
+            error: formatGatewayErrorMessage(json?.message, 'Flutterwave rejected payment initialization.'),
           },
         };
       }
       redirectUrl = json.data.link;
     } else if (resolvedGateway === 'payfast') {
       const pfBase =
-        process.env.PAYFAST_SANDBOX === 'true'
+        getCleanEnv('PAYFAST_SANDBOX') === 'true'
           ? 'https://sandbox.payfast.co.za/eng/process'
           : 'https://www.payfast.co.za/eng/process';
       const pfParams: Record<string, string> = {
-        merchant_id: process.env.PAYFAST_MERCHANT_ID || '',
-        merchant_key: process.env.PAYFAST_MERCHANT_KEY || '',
+        merchant_id: getCleanEnv('PAYFAST_MERCHANT_ID'),
+        merchant_key: getCleanEnv('PAYFAST_MERCHANT_KEY'),
         return_url: callbackUrl,
         cancel_url: callbackUrl,
-        notify_url: `${process.env.APP_URL || 'http://localhost:3000'}/api/payments/webhook/payfast`,
+        notify_url: `${appBaseUrl}/api/payments/webhook/payfast`,
         m_payment_id: reference,
         amount: amount.toFixed(2),
         item_name: `EABAY Order ${order.orderId}`,
@@ -674,8 +875,9 @@ export async function initializeProviderPayment(
         .filter(([, v]) => v !== '')
         .map(([k, v]) => `${k}=${encodeURIComponent(v).replace(/%20/g, '+')}`);
       let sigSource = queryParts.join('&');
-      if (process.env.PAYFAST_PASSPHRASE) {
-        sigSource += `&passphrase=${encodeURIComponent(process.env.PAYFAST_PASSPHRASE).replace(/%20/g, '+')}`;
+      const passphrase = getCleanEnv('PAYFAST_PASSPHRASE');
+      if (passphrase) {
+        sigSource += `&passphrase=${encodeURIComponent(passphrase).replace(/%20/g, '+')}`;
       }
       const signature = crypto.createHash('md5').update(sigSource).digest('hex');
       redirectUrl = `${pfBase}?${queryParts.join('&')}&signature=${signature}`;
@@ -705,6 +907,7 @@ export async function initializeProviderPayment(
   const txRecord: ServerPaymentTransaction = {
     transactionId,
     reference,
+    ...(providerTxId ? { providerTxId } : {}),
     orderId: order.orderId,
     businessId,
     customerId,
@@ -808,6 +1011,7 @@ export async function verifyProviderPayment(
   }
 
   if (tx.fulfilled && tx.status === 'SUCCESSFUL') {
+    const existingOrder = await store.getOrder(tx.orderId);
     return {
       httpStatus: 200,
       body: {
@@ -824,6 +1028,7 @@ export async function verifyProviderPayment(
         currency: tx.currency,
         receiptNumber: tx.receiptNumber,
         timestamp: tx.settledAt,
+        ...(existingOrder ? { order: formatPersistedOrderForClient(existingOrder, tx) } : {}),
       },
     };
   }
@@ -915,13 +1120,17 @@ export async function verifyProviderPayment(
         };
       }
     } else if (tx.gateway === 'chapa') {
-      const response = await fetchImpl(
-        `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(tx.reference)}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${process.env.CHAPA_SECRET_KEY}` },
-        }
-      );
+      const chapaSecretKey = getCleanEnv('CHAPA_SECRET_KEY');
+      const useV2 = isChapaV2Key(chapaSecretKey);
+      const verifyTarget = useV2 ? (tx.providerTxId || tx.reference) : tx.reference;
+      const verifyEndpoint = useV2
+        ? `https://api.chapa.global/v2/payments/${encodeURIComponent(verifyTarget)}/verify`
+        : `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(verifyTarget)}`;
+
+      const response = await fetchImpl(verifyEndpoint, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${chapaSecretKey}` },
+      });
       const json = (await response.json()) as any;
       if (!response.ok || json?.status !== 'success' || !json?.data) {
         return {
@@ -930,14 +1139,22 @@ export async function verifyProviderPayment(
             success: false,
             verified: false,
             errorCode: 'PROVIDER_VERIFICATION_REJECTED',
-            error: json?.message || 'Chapa could not verify this transaction.',
+            error: formatGatewayErrorMessage(json?.message, 'Chapa could not verify this transaction.'),
           },
         };
       }
       providerStatus = String(json.data.status || '').toLowerCase();
-      paidAmount = Number(json.data.amount);
+      paidAmount = useV2 ? Number(json.data.amount) / 100 : Number(json.data.amount);
       paidCurrency = String(json.data.currency || '');
-      paidReference = String(json.data.tx_ref || '');
+      if (useV2) {
+        const returnedMerchantRef = String(json.data.merchant_reference || json.data.tx_ref || '').trim();
+        const returnedChapaRef = String(json.data.chapa_reference || '').trim();
+        paidReference =
+          returnedMerchantRef ||
+          (returnedChapaRef && tx.providerTxId && returnedChapaRef === tx.providerTxId ? tx.reference : '');
+      } else {
+        paidReference = String(json.data.tx_ref || '');
+      }
 
       if (providerStatus !== 'success') {
         await store.markTransactionFailed(tx.transactionId, `Chapa status was '${providerStatus}'`);
@@ -959,7 +1176,7 @@ export async function verifyProviderPayment(
         : `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(tx.reference)}`;
       const response = await fetchImpl(verifyUrl, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${process.env.FLUTTERWAVE_SECRET_KEY}` },
+        headers: { Authorization: `Bearer ${getCleanEnv('FLUTTERWAVE_SECRET_KEY')}` },
       });
       const json = (await response.json()) as any;
       if (!response.ok || json?.status !== 'success' || !json?.data) {
@@ -1063,6 +1280,7 @@ export async function verifyProviderPayment(
   }
 
   const settled = commitResult.tx;
+  const updatedOrder = (await store.getOrder(settled.orderId)) || storedOrder;
   return {
     httpStatus: 200,
     body: {
@@ -1081,7 +1299,39 @@ export async function verifyProviderPayment(
       currency: settled.currency,
       receiptNumber: settled.receiptNumber,
       timestamp: settled.settledAt,
+      order: formatPersistedOrderForClient(
+        { ...updatedOrder, paymentStatus: 'PAID', fulfilledAt: updatedOrder.fulfilledAt || settled.settledAt },
+        settled
+      ),
     },
+  };
+}
+
+export function formatPersistedOrderForClient(
+  order: PersistedOrderRecord,
+  tx?: ServerPaymentTransaction
+): Record<string, any> {
+  const raw = order.rawOrder || {};
+  return {
+    ...raw,
+    id: order.orderId,
+    orderCollection: order.orderCollection,
+    customerId: order.customerId,
+    ...(order.businessType === 'RESTAURANT' && order.businessId ? { restaurantId: order.businessId } : {}),
+    ...(order.businessType === 'SHOP' && order.businessId ? { shopId: order.businessId } : {}),
+    items: Array.isArray(order.items) && order.items.length > 0 ? order.items : raw.items || [],
+    subtotal: order.subtotal,
+    deliveryFee: order.deliveryFee,
+    platformFee: order.platformFee,
+    discount: order.discount,
+    totalAmount: order.totalAmount,
+    currency: order.currency,
+    status: order.orderStatus || raw.status || 'NEW',
+    paymentStatus: order.paymentStatus,
+    ...(tx ? { paymentMethod: tx.gateway, paymentReference: tx.reference } : {}),
+    createdAt: order.createdAt || raw.createdAt || Date.now(),
+    updatedAt: order.updatedAt || Date.now(),
+    ...(order.fulfilledAt ? { fulfilledAt: order.fulfilledAt } : {}),
   };
 }
 
@@ -1097,11 +1347,11 @@ export function verifyWebhookRequestSignature(
   headers: Record<string, string | string[] | undefined>,
   rawBody: Buffer,
   parsedBody: Record<string, any>
-): { ok: boolean; httpStatus?: number; error?: string } {
+): { ok: boolean; httpStatus?: number; error?: string; verifyWithChapaApi?: boolean } {
   const gateway = normalizeGatewayId(provider);
 
   if (gateway === 'paystack') {
-    const secret = process.env.PAYSTACK_WEBHOOK_SECRET || process.env.PAYSTACK_SECRET_KEY;
+    const secret = getCleanEnv('PAYSTACK_WEBHOOK_SECRET') || getCleanEnv('PAYSTACK_SECRET_KEY');
     if (!secret) return { ok: false, httpStatus: 503, error: 'Paystack webhook secret is not configured.' };
     const sig = String(headers['x-paystack-signature'] || '');
     if (!sig) return { ok: false, httpStatus: 401, error: 'Missing x-paystack-signature header.' };
@@ -1112,18 +1362,31 @@ export function verifyWebhookRequestSignature(
   }
 
   if (gateway === 'chapa') {
-    const secret = process.env.CHAPA_WEBHOOK_SECRET || process.env.CHAPA_SECRET_KEY;
+    const secret = getCleanEnv('CHAPA_WEBHOOK_SECRET') || getCleanEnv('CHAPA_SECRET_KEY');
     if (!secret) return { ok: false, httpStatus: 503, error: 'Chapa webhook secret is not configured.' };
-    const sig = String(headers['x-chapa-signature'] || headers['chapa-signature'] || '');
-    if (!sig) return { ok: false, httpStatus: 401, error: 'Missing Chapa webhook signature header.' };
-    const computed = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-    return timingSafeHexOrUtf8Equal(computed, sig)
-      ? { ok: true }
-      : { ok: false, httpStatus: 401, error: 'Invalid Chapa webhook signature.' };
+    const chapaSigHeader = String(headers['chapa-signature'] || '');
+    const xChapaSigHeader = String(headers['x-chapa-signature'] || '');
+    if (!chapaSigHeader && !xChapaSigHeader) {
+      return { ok: false, httpStatus: 401, error: 'Missing Chapa webhook signature header.' };
+    }
+    const rawBodyHmac = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+    if (chapaSigHeader && timingSafeHexOrUtf8Equal(rawBodyHmac, chapaSigHeader)) {
+      return { ok: true };
+    }
+    if (xChapaSigHeader && timingSafeHexOrUtf8Equal(rawBodyHmac, xChapaSigHeader)) {
+      return { ok: true };
+    }
+    // Chapa v1 webhooks may send x-chapa-signature as HMAC-SHA256(secret, secret);
+    // accept only if followed up with live Chapa verify API check
+    const secretSelfHmac = crypto.createHmac('sha256', secret).update(secret).digest('hex');
+    if (xChapaSigHeader && timingSafeHexOrUtf8Equal(secretSelfHmac, xChapaSigHeader) && getCleanEnv('CHAPA_SECRET_KEY')) {
+      return { ok: true, verifyWithChapaApi: true };
+    }
+    return { ok: false, httpStatus: 401, error: 'Invalid Chapa webhook signature.' };
   }
 
   if (gateway === 'flutterwave') {
-    const expectedHash = process.env.FLUTTERWAVE_WEBHOOK_HASH;
+    const expectedHash = getCleanEnv('FLUTTERWAVE_WEBHOOK_HASH');
     if (!expectedHash) return { ok: false, httpStatus: 503, error: 'Flutterwave webhook hash is not configured.' };
     const sig = String(headers['verif-hash'] || '');
     if (!sig) return { ok: false, httpStatus: 401, error: 'Missing verif-hash header.' };
@@ -1133,7 +1396,7 @@ export function verifyWebhookRequestSignature(
   }
 
   if (gateway === 'payfast') {
-    const merchantId = process.env.PAYFAST_MERCHANT_ID;
+    const merchantId = getCleanEnv('PAYFAST_MERCHANT_ID');
     if (!merchantId) return { ok: false, httpStatus: 503, error: 'PayFast merchant credentials are not configured.' };
     const incomingSig = String(parsedBody?.signature || '');
     if (!incomingSig) return { ok: false, httpStatus: 401, error: 'Missing PayFast ITN signature.' };
@@ -1141,8 +1404,9 @@ export function verifyWebhookRequestSignature(
       .filter(([k, v]) => k !== 'signature' && v !== undefined && v !== null && String(v) !== '')
       .map(([k, v]) => `${k}=${encodeURIComponent(String(v)).replace(/%20/g, '+')}`);
     let str = pairs.join('&');
-    if (process.env.PAYFAST_PASSPHRASE) {
-      str += `&passphrase=${encodeURIComponent(process.env.PAYFAST_PASSPHRASE).replace(/%20/g, '+')}`;
+    const passphrase = getCleanEnv('PAYFAST_PASSPHRASE');
+    if (passphrase) {
+      str += `&passphrase=${encodeURIComponent(passphrase).replace(/%20/g, '+')}`;
     }
     const computed = crypto.createHash('md5').update(str).digest('hex');
     return timingSafeHexOrUtf8Equal(computed, incomingSig)
@@ -1158,7 +1422,8 @@ export async function processVerifiedWebhookEvent(
   headers: Record<string, string | string[] | undefined>,
   rawBody: Buffer,
   parsedBody: Record<string, any>,
-  store: PersistentPaymentStore
+  store: PersistentPaymentStore,
+  fetchImpl: typeof fetch = fetch
 ): Promise<{ httpStatus: number; body: Record<string, any> }> {
   const gateway = normalizeGatewayId(provider);
   const sigCheck = verifyWebhookRequestSignature(gateway, headers, rawBody, parsedBody);
@@ -1191,21 +1456,65 @@ export async function processVerifiedWebhookEvent(
       return { httpStatus: 400, body: { received: true, verified: false, error: 'Payment not successful.' } };
     }
   } else if (gateway === 'chapa') {
-    reference = String(parsedBody.tx_ref || parsedBody.trx_ref || parsedBody.data?.tx_ref || '');
-    status = String(parsedBody.status || parsedBody.data?.status || '').toLowerCase();
-    amount = Number(parsedBody.amount ?? parsedBody.data?.amount);
-    currency = String(parsedBody.currency || parsedBody.data?.currency || '');
-    providerEventId = String(parsedBody.reference || parsedBody.data?.reference || reference);
+    const d = parsedBody.data || {};
+    const chapaSecretKey = getCleanEnv('CHAPA_SECRET_KEY');
+    const useV2 =
+      Boolean(parsedBody.chapa_reference || d.chapa_reference || parsedBody.merchant_reference || d.merchant_reference || parsedBody.webhook_type) ||
+      isChapaV2Key(chapaSecretKey);
+
+    const chapaRef = String(parsedBody.chapa_reference || d.chapa_reference || '').trim();
+    reference = String(
+      parsedBody.merchant_reference ||
+        d.merchant_reference ||
+        parsedBody.tx_ref ||
+        parsedBody.trx_ref ||
+        d.tx_ref ||
+        d.trx_ref ||
+        ''
+    ).trim();
+    status = String(parsedBody.status || d.status || '').toLowerCase();
+    const rawWebhookAmount = parsedBody.amount ?? d.amount;
+    amount = useV2 ? Number(rawWebhookAmount) / 100 : Number(rawWebhookAmount);
+    currency = String(parsedBody.currency || d.currency || '');
+    providerEventId = String(chapaRef || parsedBody.reference || d.reference || reference);
+
+    if (sigCheck.verifyWithChapaApi && (reference || chapaRef)) {
+      const apiVerifyTarget = useV2 ? (chapaRef || reference) : reference;
+      const apiVerifyUrl = useV2
+        ? `https://api.chapa.global/v2/payments/${encodeURIComponent(apiVerifyTarget)}/verify`
+        : `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(apiVerifyTarget)}`;
+
+      const apiRes = await fetchImpl(apiVerifyUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${chapaSecretKey}` },
+      });
+      const apiJson = (await apiRes.json().catch(() => ({}))) as any;
+      if (!apiRes.ok || apiJson?.status !== 'success' || !apiJson?.data) {
+        return {
+          httpStatus: 400,
+          body: { received: true, verified: false, error: 'Chapa API verification rejected webhook transaction.' },
+        };
+      }
+      status = String(apiJson.data.status || '').toLowerCase();
+      amount = useV2 ? Number(apiJson.data.amount) / 100 : Number(apiJson.data.amount);
+      currency = String(apiJson.data.currency || '');
+      reference = String(
+        apiJson.data.merchant_reference || apiJson.data.tx_ref || reference
+      ).trim();
+      providerEventId = String(
+        apiJson.data.chapa_reference || apiJson.data.reference || providerEventId
+      );
+    }
     if (status !== 'success') {
       return { httpStatus: 400, body: { received: true, verified: false, error: 'Payment not successful.' } };
     }
   } else if (gateway === 'flutterwave') {
     const d = parsedBody.data || parsedBody;
-    reference = String(d.tx_ref || '');
+    reference = String(d.tx_ref || d.txRef || '');
     status = String(d.status || '').toLowerCase();
     amount = Number(d.amount);
     currency = String(d.currency || '');
-    orderId = d.meta?.orderId;
+    orderId = d.meta?.orderId || parsedBody.meta_data?.orderId;
     providerEventId = String(d.id || reference);
     if (status !== 'successful') {
       return { httpStatus: 400, body: { received: true, verified: false, error: 'Payment not successful.' } };

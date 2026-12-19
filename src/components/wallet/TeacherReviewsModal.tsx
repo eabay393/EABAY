@@ -10,6 +10,7 @@ import {
   query, 
   where, 
   orderBy, 
+  limit,
   onSnapshot, 
   serverTimestamp 
 } from 'firebase/firestore';
@@ -66,6 +67,7 @@ export const TeacherReviewsModal: React.FC<TeacherReviewsModalProps> = ({
   const { user } = useAppStore();
 
   const [reviews, setReviews] = useState<TeacherReviewItem[]>([]);
+  const [reviewsLimit, setReviewsLimit] = useState<number>(20);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -94,7 +96,11 @@ export const TeacherReviewsModal: React.FC<TeacherReviewsModalProps> = ({
     }
   }, [isOpen, user, teacher]);
 
-  // Subscribe to real-time reviews for this teacher from Firestore
+  useEffect(() => {
+    setReviewsLimit(20);
+  }, [teacher?.id]);
+
+  // Subscribe to bounded, ordered real-time reviews for this teacher from Firestore
   useEffect(() => {
     if (!isOpen || !teacher?.id) return;
 
@@ -104,7 +110,9 @@ export const TeacherReviewsModal: React.FC<TeacherReviewsModalProps> = ({
     try {
       const q = query(
         collection(db, 'teacher_reviews'),
-        where('teacherId', '==', teacher.id)
+        where('teacherId', '==', teacher.id),
+        orderBy('createdAt', 'desc'),
+        limit(reviewsLimit)
       );
 
       unsubscribe = onSnapshot(
@@ -136,7 +144,7 @@ export const TeacherReviewsModal: React.FC<TeacherReviewsModalProps> = ({
     }
 
     return () => unsubscribe();
-  }, [isOpen, teacher?.id]);
+  }, [isOpen, teacher?.id, reviewsLimit]);
 
   if (!isOpen || !teacher) return null;
 
@@ -545,6 +553,17 @@ export const TeacherReviewsModal: React.FC<TeacherReviewsModalProps> = ({
                     )}
                   </div>
                 ))}
+                {reviews.length >= reviewsLimit && (
+                  <div className="pt-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setReviewsLimit((prev) => prev + 20)}
+                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Load More Reviews
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

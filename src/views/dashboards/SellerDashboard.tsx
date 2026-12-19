@@ -7,6 +7,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { auth } from '../../lib/firebase';
 import { signOut } from 'firebase/auth';
 import { Product } from '../../types';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 import { SellerSidebar, SellerSectionId } from '../../components/seller/SellerSidebar';
 import { SellerOverview } from '../../components/seller/SellerOverview';
@@ -46,12 +47,12 @@ export const SellerDashboard: React.FC = () => {
 
   const currencySymbol = currentLocation?.countryCode === 'ZA' ? 'R' : currentLocation?.countryCode === 'GB' ? '£' : '$';
 
-  // Strict Data Isolation: Find current seller's shop
+  // Strict Data Isolation: Find current seller's shop without leaking another tenant's store
   const safeShops = shops || [];
-  const currentShop = safeShops.find(s => 
-    s.ownerId === user?.uid || 
+  const currentShop = safeShops.find(s =>
+    s.ownerId === user?.uid ||
     (user?.email && s?.email && s.email.toLowerCase() === user.email.toLowerCase())
-  ) || safeShops[0]; // Fallback to demo store if exploring in preview
+  );
 
   // Scoped datasets for this specific seller
   const sellerProducts = (products || []).filter(p => p.shopId === currentShop?.id);
@@ -71,9 +72,15 @@ export const SellerDashboard: React.FC = () => {
     updateShop(currentShop.id, { isOpen: !currentShop.isOpen });
   };
 
-  const handleLogout = () => {
-    if (window.confirm("Are you sure you want to sign out of the seller portal?")) {
-      signOut(auth);
+  const handleLogout = async () => {
+    const confirmed = await confirmUserAction({
+      title: 'Sign Out of Seller Portal',
+      message: 'Are you sure you want to sign out of your seller portal?',
+      confirmLabel: 'Sign Out',
+      destructive: true,
+    });
+    if (confirmed) {
+      await signOut(auth);
       setActiveTab('home');
     }
   };

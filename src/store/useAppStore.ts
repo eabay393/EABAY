@@ -24,6 +24,23 @@ import { SUPPORTED_COUNTRIES } from '../data/countries';
 import { INITIAL_PAYMENT_PROVIDERS, INITIAL_PLATFORM_FEE_CONFIGS } from '../data/financeData';
 import { runReconciliationAudit } from '../utils/financeEngine';
 import { courierService } from '../lib/courier';
+import { notifyUser } from '../lib/uiFeedback';
+import { auth, db } from '../lib/firebase';
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+
+function stripUndefinedFields<T extends Record<string, any>>(obj: T): Record<string, any> {
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function isPersistableFirestoreId(id: string): boolean {
+  return Boolean(id) && !id.startsWith('demo-') && /^[a-zA-Z0-9_:-]{1,128}$/.test(id);
+}
 
 interface AppState {
   language: string;
@@ -176,6 +193,7 @@ interface AppState {
   // Orders State
   orders: Order[];
   addOrder: (order: Order) => void;
+  upsertServerOrders: (serverOrders: Order[]) => void;
   updateOrderStatus: (id: string, status: OrderStatus, cancellationReason?: string, cancelledBy?: 'CUSTOMER' | 'RESTAURANT' | 'RIDER' | 'SYSTEM') => void;
   updateOrderPaymentStatus: (id: string, paymentStatus: Order['paymentStatus'], rejectionReason?: string) => void;
 
@@ -602,9 +620,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (item.menuItem) {
       const targetRestaurantId = item.menuItem.restaurantId;
       if (state.cartShopId || (state.cartRestaurantId && state.cartRestaurantId !== targetRestaurantId)) {
-        const confirmClear = window.confirm('Adding this food item will clear items from your current store/seller cart. Continue?');
-        if (!confirmClear) return false;
         set({ cart: [item], cartRestaurantId: targetRestaurantId, cartShopId: null });
+        notifyUser('Started a fresh cart for this restaurant.', 'info');
         return true;
       }
       
@@ -632,15 +649,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       const targetShopId = item.product.shopId;
       // Multi-seller cart rule: If user has items from a different shop or a restaurant
       if (state.cartRestaurantId || (state.cartShopId && state.cartShopId !== targetShopId)) {
-        const confirmClear = window.confirm(`Adding this product from ${item.product.shopName} will replace items currently in your cart from another shop/restaurant. Would you like to start a fresh cart for this seller?`);
-        if (!confirmClear) return false;
         set({ cart: [item], cartShopId: targetShopId, cartRestaurantId: null });
+        notifyUser(`Started a fresh cart for ${item.product.shopName}.`, 'info');
         return true;
       }
 
       // Check stock limit
       if (item.product.stockQuantity < item.quantity) {
-        alert(`Sorry, only ${item.product.stockQuantity} items in stock.`);
+        notifyUser(`Sorry, only ${item.product.stockQuantity} items in stock.`, 'warning');
         return false;
       }
 
@@ -655,7 +671,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const newCart = [...state.cart];
         const totalNewQty = newCart[existingIndex].quantity + item.quantity;
         if (totalNewQty > item.product.stockQuantity) {
-          alert(`Cannot add more than ${item.product.stockQuantity} available in stock.`);
+          notifyUser(`Cannot add more than ${item.product.stockQuantity} available in stock.`, 'warning');
           return false;
         }
         newCart[existingIndex].quantity = totalNewQty;
@@ -742,10 +758,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Restaurants
   restaurants: DEMO_RESTAURANTS,
-  addRestaurant: (restaurant) => set((state) => ({ restaurants: [restaurant, ...state.restaurants] })),
-  updateRestaurant: (id, updates) => set((state) => ({
-    restaurants: state.restaurants.map(r => r.id === id ? { ...r, ...updates } : r)
-  })),
+  addRestaurant: (restaurant) => {
+    set((state) => ({ restaurants: [restaurant, ...state.restaurants] }));
+    if (auth.currentUser && isPersistableFirestoreId(restaurant.id)) {
+      setDoc(doc(db, 'restaurants', restaurant.id), stripUndefinedFields({ ...restaurant, ownerId: restaurant.ownerId || auth.currentUser.uid }), { merge: true }).catch(() => {});
+    }
+  },
+  updateRestaurant: (id, updates) => {
+    set((state) => ({
+      restaurants: state.restaurants.map(r => r.id === id ? { ...r, ...updates } : r)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      const { createdAt: _omitCreated, ownerId: _omitOwner, ...safeUpdates } = updates as any;
+      setDoc(doc(db, 'restaurants', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+    }
+  },
   updateRestaurantStatus: (id, status) => set((state) => ({
     restaurants: state.restaurants.map(r => r.id === id ? { ...r, status, isOpen: status === 'APPROVED' ? r.isOpen : false } : r)
   })),
@@ -755,24 +782,56 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Menu Categories
   menuCategories: DEMO_MENU_CATEGORIES,
-  addMenuCategory: (cat) => set((state) => ({ menuCategories: [...state.menuCategories, cat] })),
-  updateMenuCategory: (id, updates) => set((state) => ({
-    menuCategories: state.menuCategories.map(c => c.id === id ? { ...c, ...updates } : c)
-  })),
-  deleteMenuCategory: (id) => set((state) => ({
-    menuCategories: state.menuCategories.filter(c => c.id !== id)
-  })),
+  addMenuCategory: (cat) => {
+    set((state) => ({ menuCategories: [...state.menuCategories, cat] }));
+    if (auth.currentUser && isPersistableFirestoreId(cat.id) && isPersistableFirestoreId(cat.restaurantId)) {
+      setDoc(doc(db, 'menuCategories', cat.id), stripUndefinedFields({ ...cat, ownerId: auth.currentUser.uid }), { merge: true }).catch(() => {});
+    }
+  },
+  updateMenuCategory: (id, updates) => {
+    set((state) => ({
+      menuCategories: state.menuCategories.map(c => c.id === id ? { ...c, ...updates } : c)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      const { createdAt: _omitCreated, restaurantId: _omitRest, ownerId: _omitOwner, ...safeUpdates } = updates as any;
+      setDoc(doc(db, 'menuCategories', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+    }
+  },
+  deleteMenuCategory: (id) => {
+    set((state) => ({
+      menuCategories: state.menuCategories.filter(c => c.id !== id)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      deleteDoc(doc(db, 'menuCategories', id)).catch(() => {});
+    }
+  },
   reorderMenuCategories: (categories) => set({ menuCategories: categories }),
 
   // Menu Items
   menuItems: DEMO_MENU_ITEMS,
-  addMenuItem: (item) => set((state) => ({ menuItems: [item, ...state.menuItems] })),
-  updateMenuItem: (id, updates) => set((state) => ({
-    menuItems: state.menuItems.map(m => m.id === id ? { ...m, ...updates } : m)
-  })),
-  deleteMenuItem: (id) => set((state) => ({
-    menuItems: state.menuItems.filter(m => m.id !== id)
-  })),
+  addMenuItem: (item) => {
+    set((state) => ({ menuItems: [item, ...state.menuItems] }));
+    if (auth.currentUser && isPersistableFirestoreId(item.id) && isPersistableFirestoreId(item.restaurantId)) {
+      setDoc(doc(db, 'menuItems', item.id), stripUndefinedFields({ ...item, ownerId: auth.currentUser.uid }), { merge: true }).catch(() => {});
+    }
+  },
+  updateMenuItem: (id, updates) => {
+    set((state) => ({
+      menuItems: state.menuItems.map(m => m.id === id ? { ...m, ...updates } : m)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      const { createdAt: _omitCreated, restaurantId: _omitRest, ownerId: _omitOwner, ...safeUpdates } = updates as any;
+      setDoc(doc(db, 'menuItems', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+    }
+  },
+  deleteMenuItem: (id) => {
+    set((state) => ({
+      menuItems: state.menuItems.filter(m => m.id !== id)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      deleteDoc(doc(db, 'menuItems', id)).catch(() => {});
+    }
+  },
   updateItemStock: (id, stock) => set((state) => ({
     menuItems: state.menuItems.map(m => {
       if (m.id === id) {
@@ -822,10 +881,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // P12 Marketplace & Shops
   shops: DEMO_SHOPS,
-  addShop: (shop) => set((state) => ({ shops: [shop, ...state.shops] })),
-  updateShop: (id, updates) => set((state) => ({
-    shops: state.shops.map(s => s.id === id ? { ...s, ...updates } : s)
-  })),
+  addShop: (shop) => {
+    set((state) => ({ shops: [shop, ...state.shops] }));
+    if (auth.currentUser && isPersistableFirestoreId(shop.id)) {
+      setDoc(doc(db, 'shops', shop.id), stripUndefinedFields({ ...shop, ownerId: shop.ownerId || auth.currentUser.uid }), { merge: true }).catch(() => {});
+    }
+  },
+  updateShop: (id, updates) => {
+    set((state) => ({
+      shops: state.shops.map(s => s.id === id ? { ...s, ...updates } : s)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      const { createdAt: _omitCreated, ownerId: _omitOwner, ...safeUpdates } = updates as any;
+      setDoc(doc(db, 'shops', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+    }
+  },
   updateShopStatus: (id, status) => set((state) => ({
     shops: state.shops.map(s => s.id === id ? { ...s, status } : s)
   })),
@@ -840,13 +910,30 @@ export const useAppStore = create<AppState>((set, get) => ({
   })),
 
   products: DEMO_PRODUCTS,
-  addProduct: (product) => set((state) => ({ products: [product, ...state.products] })),
-  updateProduct: (id, updates) => set((state) => ({
-    products: state.products.map(p => p.id === id ? { ...p, ...updates } : p)
-  })),
-  deleteProduct: (id) => set((state) => ({
-    products: state.products.filter(p => p.id !== id)
-  })),
+  addProduct: (product) => {
+    set((state) => ({ products: [product, ...state.products] }));
+    if (auth.currentUser && isPersistableFirestoreId(product.id) && isPersistableFirestoreId(product.shopId)) {
+      const uid = auth.currentUser.uid;
+      setDoc(doc(db, 'products', product.id), stripUndefinedFields({ ...product, sellerId: uid, ownerId: uid }), { merge: true }).catch(() => {});
+    }
+  },
+  updateProduct: (id, updates) => {
+    set((state) => ({
+      products: state.products.map(p => p.id === id ? { ...p, ...updates } : p)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      const { createdAt: _omitCreated, shopId: _omitShop, sellerId: _omitSeller, ownerId: _omitOwner, ...safeUpdates } = updates as any;
+      setDoc(doc(db, 'products', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+    }
+  },
+  deleteProduct: (id) => {
+    set((state) => ({
+      products: state.products.filter(p => p.id !== id)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      deleteDoc(doc(db, 'products', id)).catch(() => {});
+    }
+  },
   updateProductStock: (id, stock) => set((state) => ({
     products: state.products.map(p => {
       if (p.id === id) {
@@ -1013,6 +1100,31 @@ export const useAppStore = create<AppState>((set, get) => ({
       paymentRecords: [newPayment, ...state.paymentRecords],
       ledgerEntries: newLedgers
     };
+  }),
+  upsertServerOrders: (serverOrders) => set((state) => {
+    if (!Array.isArray(serverOrders) || serverOrders.length === 0) return {};
+    const existingById = new Map<string, Order>(state.orders.map((o) => [o.id, o]));
+    for (const srv of serverOrders) {
+      if (!srv?.id) continue;
+      const prev = existingById.get(srv.id);
+      if (prev) {
+        existingById.set(srv.id, {
+          ...prev,
+          ...srv,
+          items: Array.isArray(srv.items) && srv.items.length > 0 ? srv.items : prev.items,
+          orderNumber: prev.orderNumber || srv.orderNumber || `EAB-${srv.id.slice(-6).toUpperCase()}`,
+          paymentStatus: srv.paymentStatus === 'PAID' || prev.paymentStatus === 'PAID' ? 'PAID' : (srv.paymentStatus || prev.paymentStatus),
+        });
+      } else {
+        existingById.set(srv.id, {
+          ...srv,
+          orderNumber: srv.orderNumber || `EAB-${srv.id.slice(-6).toUpperCase()}`,
+          items: Array.isArray(srv.items) ? srv.items : [],
+        });
+      }
+    }
+    const merged = Array.from(existingById.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return { orders: merged };
   }),
   updateOrderStatus: (id, status, cancellationReason, cancelledBy) => set((state) => {
     const isCancelling = status === 'CANCELLED';

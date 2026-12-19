@@ -12,8 +12,12 @@ import { doc, setDoc } from 'firebase/firestore';
 export const PaymentSettings: React.FC = () => {
   const { currentLocation, user, restaurants, updateRestaurant } = useAppStore();
   
-  // Scoped to active restaurant
-  const currentRestaurant = restaurants?.find(r => r.ownerId === user?.uid) || restaurants?.[0];
+  // Scoped strictly to active user's restaurant
+  const currentRestaurant = restaurants?.find(
+    (r) =>
+      r.ownerId === user?.uid ||
+      (user?.email && r.email && r.email.toLowerCase() === user.email.toLowerCase())
+  );
   
   const [selectedCountry, setSelectedCountry] = useState<string>(
     currentRestaurant?.countryCode || currentLocation?.countryCode || 'ZA'
@@ -30,7 +34,7 @@ export const PaymentSettings: React.FC = () => {
   const [accountNumber, setAccountNumber] = useState(
     currentRestaurant?.paymentSettings?.bankTransferDetails?.accountNumber || 
     (currentRestaurant?.paymentSettings as any)?.accountNumber || 
-    '62839401923'
+    ''
   );
   const [accountHolder, setAccountHolder] = useState(
     currentRestaurant?.paymentSettings?.bankTransferDetails?.accountName || 
@@ -41,7 +45,7 @@ export const PaymentSettings: React.FC = () => {
   const [branchCode, setBranchCode] = useState(
     currentRestaurant?.paymentSettings?.bankTransferDetails?.branch || 
     (currentRestaurant?.paymentSettings as any)?.branchCode || 
-    '250655'
+    ''
   );
 
   // WhatsApp Lines
@@ -66,13 +70,13 @@ export const PaymentSettings: React.FC = () => {
     if (currentRestaurant?.paymentSettings?.acceptedMethods) {
       setPaymentMethods(currentRestaurant.paymentSettings.acceptedMethods);
     } else {
-      // Default initial methods
+      // Default initial methods focused on direct transfer & COD for launch
       setPaymentMethods([
         {
           id: 'pm-online',
-          providerId: selectedCountry === 'ET' ? 'telebirr' : (selectedCountry === 'KE' ? 'mpesa' : 'card_online'),
-          name: selectedCountry === 'ET' ? 'Telebirr Mobile Money' : 'Card Online / Instant EFT',
-          type: 'online_wallet',
+          providerId: selectedCountry === 'ET' ? 'telebirr' : (selectedCountry === 'KE' ? 'mpesa' : 'bank_transfer'),
+          name: selectedCountry === 'ET' ? 'Telebirr Mobile Money' : (selectedCountry === 'KE' ? 'M-Pesa Direct Till' : 'Direct Bank Transfer / EFT'),
+          type: selectedCountry === 'ET' || selectedCountry === 'KE' ? 'mobile_money' : 'bank_transfer',
           isActive: true,
           accountNumber,
           bankName,
@@ -184,6 +188,18 @@ export const PaymentSettings: React.FC = () => {
       setIsSaving(false);
     }
   };
+
+  if (!currentRestaurant) {
+    return (
+      <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-8 text-center space-y-3">
+        <Building2 className="w-10 h-10 text-slate-400 mx-auto" />
+        <h3 className="text-base font-black text-slate-900">Register Your Restaurant First</h3>
+        <p className="text-xs text-slate-500 max-w-md mx-auto">
+          Complete your restaurant profile so payout bank details and WhatsApp slip lines bind strictly to your own store.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-slate-100 p-6 md:p-8 space-y-8 animate-in fade-in">
@@ -346,19 +362,28 @@ export const PaymentSettings: React.FC = () => {
 
       {/* SECTION 3: ACCEPTED PAYMENT RAILS */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-black text-slate-900">
               Accepted Customer Payment Systems
             </h3>
             <p className="text-xs text-slate-500">
-              Toggle which payment systems you want to enable for {market?.name || 'your market'}
+              Toggle which direct-transfer and cash methods you accept for {market?.name || 'your market'}
             </p>
           </div>
+          <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-black self-start sm:self-auto">
+            Direct Store Transfer Active
+          </span>
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 font-medium">
+          External online gateways (Chapa, Paystack, PayFast, Flutterwave, and online cards) are skipped during launch until post-launch merchant verification. Customers transfer directly to your store&apos;s bank or mobile money account above and send slips to your WhatsApp.
         </div>
 
         <div className="space-y-4">
-          {availableProviders.map(provider => {
+          {availableProviders
+            .filter(provider => provider.requiresProof || provider.type === 'CASH')
+            .map(provider => {
             const config = getMethodConfig(provider.id);
             return (
               <div 
@@ -396,10 +421,10 @@ export const PaymentSettings: React.FC = () => {
                 {config.isActive && (
                   <div className="pt-3 border-t border-slate-200/60 mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-slate-600">
-                      Settles to: <strong className="text-slate-900">{bankName} ({accountNumber})</strong>
+                      Settles to: <strong className="text-slate-900">{bankName} ({accountNumber || 'Add account number above'})</strong>
                     </span>
                     <span className="text-emerald-700 font-bold">
-                      Proof sent to WhatsApp: {slipWhatsapp}
+                      Proof sent to WhatsApp: {slipWhatsapp || 'Add WhatsApp number above'}
                     </span>
                   </div>
                 )}

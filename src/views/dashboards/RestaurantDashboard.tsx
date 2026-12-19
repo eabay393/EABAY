@@ -49,9 +49,13 @@ export const RestaurantDashboard: React.FC = () => {
   const [activeSection, setActiveSection] = useState<RestaurantSectionId>('overview');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // Isolate current restaurant strictly for this user (or fallback to demo restaurant 0)
+  // Isolate current restaurant strictly to this authenticated owner (matching UID or registered email)
   const safeRestaurants = restaurants || [];
-  const currentRestaurant = safeRestaurants.find(r => r.ownerId === user?.uid) || safeRestaurants[0];
+  const currentRestaurant = safeRestaurants.find(
+    (r) =>
+      r.ownerId === user?.uid ||
+      (user?.email && r.email && r.email.toLowerCase() === user.email.toLowerCase())
+  );
 
   // Isolated data scoped ONLY to this restaurant
   const myOrders = (orders || []).filter(o => o.restaurantId === currentRestaurant?.id);
@@ -94,8 +98,8 @@ export const RestaurantDashboard: React.FC = () => {
             Please register your restaurant through the partner registration flow.
           </p>
           <button
-            onClick={() => setActiveTab('business-setup')}
-            className="mt-6 px-6 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-black"
+            onClick={() => setActiveTab('business_setup')}
+            className="mt-6 px-6 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-black cursor-pointer"
           >
             Register Restaurant
           </button>

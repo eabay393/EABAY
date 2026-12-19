@@ -3,7 +3,7 @@ import {
   ArrowLeft, MapPin, Clock, CreditCard, Wallet, Banknote, ShieldCheck, 
   CalendarClock, Upload, CheckCircle2, Store, Tag, Percent, Sparkles, X, 
   AlertTriangle, ChevronDown, Check, Home, Briefcase, Bookmark, PiggyBank,
-  MessageSquare, MessageCircle, Navigation, Gift 
+  MessageSquare, MessageCircle, Navigation, Gift, FileText, Loader2
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { DEMO_RESTAURANTS } from '../data';
@@ -20,6 +20,9 @@ import { doc, setDoc } from 'firebase/firestore';
 import { useGeolocation } from '../hooks/useGeolocation';
 import { whatsAppBusinessService } from '../lib/whatsapp/whatsappService';
 import { getAuthHeaders } from '../lib/authHeaders';
+import { cloudStorageService } from '../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../components/common/StorageUploadStatus';
+import { ProtectedFilePreview } from '../components/common/ProtectedFilePreview';
 
 export const CheckoutView: React.FC = () => {
   const { 
@@ -47,9 +50,42 @@ export const CheckoutView: React.FC = () => {
   
   const [paymentProviderId, setPaymentProviderId] = useState<string>('cash_on_delivery');
   const [paymentReference, setPaymentReference] = useState('');
+  const [sendSlipViaWhatsapp, setSendSlipViaWhatsapp] = useState(false);
+  const [paymentProofUrl, setPaymentProofUrl] = useState<string>('');
+  const [paymentProofName, setPaymentProofName] = useState<string>('');
+  const [isUploadingProof, setIsUploadingProof] = useState(false);
+  const [proofUploadProgress, setProofUploadProgress] = useState(0);
+  const [proofUploadError, setProofUploadError] = useState<string | null>(null);
   const [serverPaymentCatalog, setServerPaymentCatalog] = useState<
     Record<string, { kind: string; configured: boolean; integrationSupported: boolean; statusDisplay: string }>
   >({});
+
+  const handlePaymentProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsUploadingProof(true);
+    setProofUploadProgress(0);
+    setProofUploadError(null);
+    const res = await cloudStorageService.replaceFile(
+      paymentProofUrl || undefined,
+      file,
+      file.name,
+      'payment-receipts',
+      {
+        entityId: activeMerchant?.id,
+        entityType: 'checkout_payment_receipt',
+        onProgress: setProofUploadProgress,
+      }
+    );
+    setIsUploadingProof(false);
+    if (!res.success || !res.url) {
+      setProofUploadError(res.error || 'Failed to upload payment proof.');
+      return;
+    }
+    setPaymentProofUrl(res.url);
+    setPaymentProofName(file.name);
+  };
   
   const [isScheduled, setIsScheduled] = useState(false);
   const [scheduledDate, setScheduledDate] = useState('');
@@ -163,55 +199,94 @@ export const CheckoutView: React.FC = () => {
     return getAvailableProvidersForCountry(activeCountry);
   }, [activeCountry]);
   
-  // Filter by what the store/restaurant accepts, with safe fallback to country providers
+  // Filter by what the store/restaurant accepts, ensuring direct transfer & cash remain available
   const acceptedMethods = activeShop?.paymentSettings?.acceptedMethods || activeRestaurant?.paymentSettings?.acceptedMethods;
-  const availableProviders = useMemo(() => {
-    if (acceptedMethods && acceptedMethods.length > 0) {
-      const acceptedIds = acceptedMethods.filter(m => m.isActive).map(m => m.providerId);
-      const filtered = allProvidersForCountry.filter(p => acceptedIds.includes(p.id));
-      if (filtered.length > 0) return filtered;
-    }
-    return allProvidersForCountry;
-  }, [acceptedMethods, allProvidersForCountry]);
-  
+
+  // Allow Cash on Delivery, manual merchant transfer proof, and any server-configured online gateway (e.g. Chapa)
   const isProviderSelectable = React.useCallback(
     (provider: PaymentProvider): boolean => {
       if (provider.type === 'CASH' || provider.id === 'cash_on_delivery' || provider.requiresProof) {
         return true;
       }
-      const serverEntry = serverPaymentCatalog[provider.id];
-      if (!serverEntry) {
-        // Until catalog loads, allow only if not known-unsupported; once loaded, require configured
-        return Object.keys(serverPaymentCatalog).length === 0
-          ? !['fastpay', 'google_pay', 'dlocal', 'paynow', 'ozow'].includes(provider.id)
-          : false;
-      }
-      return serverEntry.integrationSupported && serverEntry.configured;
+      return Boolean(serverPaymentCatalog[provider.id]?.configured);
     },
     [serverPaymentCatalog]
   );
 
-  // Auto-select the top available local payment method whenever country or server status changes
+  const hasConfiguredOnlineGateway = useMemo(
+    () => Object.values(serverPaymentCatalog).some((entry) => entry.kind === 'ONLINE_GATEWAY' && entry.configured),
+    [serverPaymentCatalog]
+  );
+  const isChapaConfigured = Boolean(serverPaymentCatalog['chapa']?.configured);
+
+  const availableProviders = useMemo(() => {
+    let baseList = allProvidersForCountry;
+    if (acceptedMethods && acceptedMethods.length > 0) {
+      const acceptedIds = acceptedMethods.filter(m => m.isActive).map(m => m.providerId);
+      const filtered = allProvidersForCountry.filter(p => acceptedIds.includes(p.id));
+      if (filtered.length > 0) {
+        baseList = filtered;
+      }
+    }
+
+    // Keep Cash, Proof transfers, and only server-configured online gateways
+    const activeLaunchList = baseList.filter(isProviderSelectable);
+    const ensured = [...activeLaunchList];
+
+    // Ensure server-configured online gateways supported in this country appear unless explicitly disabled
+    for (const countryProvider of allProvidersForCountry) {
+      if (
+        !countryProvider.requiresProof &&
+        countryProvider.type !== 'CASH' &&
+        countryProvider.id !== 'cash_on_delivery' &&
+        serverPaymentCatalog[countryProvider.id]?.configured
+      ) {
+        const explicitlyDisabled = acceptedMethods?.some(
+          (m) => m.providerId === countryProvider.id && m.isActive === false
+        );
+        if (!explicitlyDisabled && !ensured.some((p) => p.id === countryProvider.id)) {
+          ensured.unshift(countryProvider);
+        }
+      }
+    }
+
+    // Ensure every merchant has Direct Bank Transfer and Cash on Delivery options
+    const bankFallback = allProvidersForCountry.find(p => p.id === 'bank_transfer');
+    if (bankFallback && !ensured.some(p => p.requiresProof)) {
+      ensured.unshift(bankFallback);
+    }
+    const cashFallback = allProvidersForCountry.find(p => p.type === 'CASH' || p.id === 'cash_on_delivery');
+    if (cashFallback && !ensured.some(p => p.type === 'CASH' || p.id === 'cash_on_delivery')) {
+      ensured.push(cashFallback);
+    }
+    return ensured;
+  }, [acceptedMethods, allProvidersForCountry, isProviderSelectable, serverPaymentCatalog]);
+
+  // Auto-select the top available payment method whenever country or server status changes
   React.useEffect(() => {
     if (paymentProviderId === 'wallet' || paymentProviderId === 'bnpl') return;
     if (availableProviders.length === 0) return;
 
     const currentProvider = availableProviders.find(p => p.id === paymentProviderId);
     if (!currentProvider || !isProviderSelectable(currentProvider)) {
-      const selectableProviders = availableProviders.filter(isProviderSelectable);
-      const pool = selectableProviders.length > 0 ? selectableProviders : availableProviders;
+      const pool = availableProviders;
       if (activeCountry === 'ET') {
-        const etChoice = pool.find(p => p.id === 'telebirr') || pool.find(p => p.id === 'cbe_birr') || pool.find(p => p.id === 'cash_on_delivery');
+        const etChoice =
+          pool.find(p => p.id === 'chapa') ||
+          pool.find(p => p.id === 'telebirr') ||
+          pool.find(p => p.id === 'cbe_birr') ||
+          pool.find(p => p.id === 'bank_transfer') ||
+          pool.find(p => p.id === 'cash_on_delivery');
         setPaymentProviderId(etChoice ? etChoice.id : pool[0].id);
       } else if (activeCountry === 'KE') {
-        const keChoice = pool.find(p => p.id === 'mpesa') || pool.find(p => p.id === 'cash_on_delivery');
+        const keChoice = pool.find(p => p.id === 'mpesa') || pool.find(p => p.id === 'bank_transfer') || pool.find(p => p.id === 'cash_on_delivery');
         setPaymentProviderId(keChoice ? keChoice.id : pool[0].id);
       } else if (activeCountry === 'ZA') {
-        const zaChoice = pool.find(p => p.id === 'card_online') || pool.find(p => p.id === 'cash_on_delivery') || pool.find(p => p.id === 'fnb');
+        const zaChoice = pool.find(p => p.id === 'fnb') || pool.find(p => p.id === 'bank_transfer') || pool.find(p => p.id === 'cash_on_delivery');
         setPaymentProviderId(zaChoice ? zaChoice.id : pool[0].id);
       } else {
-        const cod = pool.find(p => p.id === 'cash_on_delivery');
-        setPaymentProviderId(cod ? cod.id : pool[0].id);
+        const directOrCod = pool.find(p => p.id === 'bank_transfer') || pool.find(p => p.id === 'cash_on_delivery');
+        setPaymentProviderId(directOrCod ? directOrCod.id : pool[0].id);
       }
     }
   }, [activeCountry, availableProviders, paymentProviderId, isProviderSelectable]);
@@ -382,6 +457,8 @@ export const CheckoutView: React.FC = () => {
       return;
     }
     
+    const trimmedRef = paymentReference.trim();
+
     if (paymentProviderId === 'wallet') {
       if (userWallet.balance < discountsCalculation.finalTotal) {
         setErrorMsg(`Insufficient EABAY Cash balance (${currencySymbol}${userWallet.balance.toFixed(2)}). Your order total is ${currencySymbol}${discountsCalculation.finalTotal.toFixed(2)}. Please top up or choose another payment method.`);
@@ -393,32 +470,57 @@ export const CheckoutView: React.FC = () => {
         setErrorMsg(`1st installment of ${currencySymbol}${firstInstallment.toFixed(2)} is due today. Insufficient wallet balance (${currencySymbol}${userWallet.balance.toFixed(2)}). Please top up.`);
         return;
       }
-    } else if (selectedProvider?.requiresProof && !paymentReference) {
-      setErrorMsg(`Please enter the payment reference or voucher PIN for your ${selectedProvider.name} payment.`);
+    } else if (selectedProvider?.requiresProof && !trimmedRef && !paymentProofUrl && !sendSlipViaWhatsapp) {
+      setErrorMsg(`Please enter a transfer reference, upload your receipt for ${selectedProvider.name}, or tick "Send slip via WhatsApp after placing order".`);
       return;
     }
 
     const currentCurrencyCode = activeCountryConfig?.currencyCode || (activeCountry === 'ET' ? 'ETB' : activeCountry === 'KE' ? 'KES' : activeCountry === 'NG' ? 'NGN' : activeCountry === 'ZA' ? 'ZAR' : 'USD');
 
     if (selectedProvider && paymentProviderId !== 'wallet' && paymentProviderId !== 'bnpl') {
-      const validation = validatePayment(
-        selectedProvider.type,
-        {
-          paymentReference,
-          receiptNumber: paymentReference,
-          voucherPin: selectedProvider.type === 'KAZANG' && /^\d+$/.test(paymentReference) ? paymentReference : undefined,
-          cellphoneNumber: selectedProvider.type === 'FNB' && /^0[678]\d{8}$/.test(paymentReference) ? paymentReference : undefined,
-          accountNumber: selectedProvider.type === 'FNB' || selectedProvider.type === 'BANK_TRANSFER' ? paymentReference : undefined,
-          orderTotal: discountsCalculation.finalTotal,
-          currency: currentCurrencyCode
-        },
-        activeCountry
-      );
+      const shouldValidateTextRef =
+        selectedProvider.requiresProof &&
+        !paymentProofUrl &&
+        !sendSlipViaWhatsapp &&
+        Boolean(trimmedRef);
 
-      if (!validation.isValid && selectedProvider.requiresProof) {
-        const firstError = Object.values(validation.errors)[0] || validation.message || 'Please check your payment information.';
-        setErrorMsg(firstError);
-        return;
+      if (shouldValidateTextRef) {
+        if (selectedProvider.type === 'KAZANG' || selectedProvider.id === '1voucher' || selectedProvider.id === 'flash') {
+          const validation = validatePayment(
+            selectedProvider.type,
+            {
+              paymentReference: trimmedRef,
+              receiptNumber: trimmedRef,
+              voucherPin: /^\d+$/.test(trimmedRef.replace(/[\s-]/g, '')) ? trimmedRef : undefined,
+              orderTotal: discountsCalculation.finalTotal,
+              currency: currentCurrencyCode
+            },
+            activeCountry
+          );
+          if (!validation.isValid) {
+            const firstError = Object.values(validation.errors)[0] || validation.message || 'Please check your voucher or payment reference.';
+            setErrorMsg(firstError);
+            return;
+          }
+        } else if (trimmedRef.length < 3) {
+          setErrorMsg('Please enter a valid transfer reference (at least 3 characters), upload a slip, or choose WhatsApp slip confirmation.');
+          return;
+        }
+      } else if (!selectedProvider.requiresProof) {
+        const validation = validatePayment(
+          selectedProvider.type,
+          {
+            paymentReference: trimmedRef,
+            orderTotal: discountsCalculation.finalTotal,
+            currency: currentCurrencyCode
+          },
+          activeCountry
+        );
+        if (!validation.isValid && selectedProvider.type === 'CASH') {
+          const firstError = Object.values(validation.errors)[0] || validation.message || 'Please check your cash order details.';
+          setErrorMsg(firstError);
+          return;
+        }
       }
     }
 
@@ -521,6 +623,8 @@ export const CheckoutView: React.FC = () => {
     if (isOnlineGateway) {
       try {
         const headers = await getAuthHeaders();
+        const callbackUrl =
+          typeof window !== 'undefined' ? `${window.location.origin}/checkout/callback` : undefined;
         const initRes = await fetch('/api/payments/initialize', {
           method: 'POST',
           headers,
@@ -532,6 +636,7 @@ export const CheckoutView: React.FC = () => {
             customerEmail: auth.currentUser?.email || orderCustomer.email,
             customerName: orderCustomer.displayName,
             customerPhone: orderCustomer.phone,
+            callbackUrl,
           })
         });
         const initData = await initRes.json().catch(() => ({}));
@@ -552,7 +657,7 @@ export const CheckoutView: React.FC = () => {
           authoritativeTotal = Number(initData.pricingBreakdown.totalAmount ?? authoritativeTotal);
         }
         onlineReference = initData.reference || initData.transactionId;
-        onlineAuthorizationUrl = initData.authorizationUrl;
+        onlineAuthorizationUrl = initData.authorizationUrl || initData.redirectUrl;
       } catch {
         setIsProcessing(false);
         setErrorMsg('Unable to reach payment verification server. Order was not placed.');
@@ -593,7 +698,8 @@ export const CheckoutView: React.FC = () => {
         ? `WALLET-${Date.now().toString().slice(-6)}`
         : paymentProviderId === 'bnpl'
         ? `BNPL-${Date.now().toString().slice(-6)}`
-        : (onlineReference || paymentReference || undefined),
+        : (onlineReference || trimmedRef || (sendSlipViaWhatsapp ? 'WHATSAPP-SLIP' : undefined)),
+      paymentProofUrl: paymentProofUrl || undefined,
       createdAt: Date.now(),
       isScheduled,
       pickupTime: isScheduled ? `${scheduledDate} ${scheduledTime}` : undefined
@@ -664,8 +770,15 @@ export const CheckoutView: React.FC = () => {
     setIsProcessing(false);
 
     if (onlineAuthorizationUrl && typeof window !== 'undefined') {
-      window.location.assign(onlineAuthorizationUrl);
-      return;
+      try {
+        const parsedCheckout = new URL(onlineAuthorizationUrl);
+        if (parsedCheckout.protocol === 'https:' || parsedCheckout.protocol === 'http:') {
+          window.location.assign(parsedCheckout.toString());
+          return;
+        }
+      } catch {
+        // fallback to order tracking screen if URL is malformed
+      }
     }
 
     setGiveawayModalOpen(true);
@@ -909,10 +1022,32 @@ export const CheckoutView: React.FC = () => {
 
         {/* Payment Methods */}
         <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6">
-          <h3 className="font-black text-slate-900 mb-4 flex items-center gap-2">
-            <Wallet className="w-5 h-5 text-emerald-600" />
-            Payment Method
-          </h3>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+            <h3 className="font-black text-slate-900 flex items-center gap-2">
+              <Wallet className="w-5 h-5 text-emerald-600" />
+              Payment Method
+            </h3>
+            <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full self-start sm:self-auto">
+              {isChapaConfigured
+                ? 'Chapa Instant Pay Active (Telebirr / CBE / Card)'
+                : hasConfiguredOnlineGateway
+                ? 'Online Gateways & COD Active'
+                : 'Direct Merchant Transfer & COD Active'}
+            </span>
+          </div>
+          <div className="mb-4 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 font-medium">
+            {hasConfiguredOnlineGateway ? (
+              <>
+                Choose <strong className="text-slate-900">instant online checkout</strong>
+                {isChapaConfigured ? ' (Chapa: Telebirr, CBE Birr, Awash, Cards)' : ''}, pay directly to{' '}
+                <strong className="text-slate-900">{storeName}</strong>, or use Cash on Delivery / EABAY Cash.
+              </>
+            ) : (
+              <>
+                Pay <strong className="text-slate-900">directly to {storeName}</strong> via bank transfer or mobile money, or select Cash on Delivery / EABAY Cash. Online gateways activate automatically once server credentials are configured.
+              </>
+            )}
+          </div>
           <div className="space-y-3">
             {/* EABAY Cash Wallet (P28) */}
             <label className={`flex items-center gap-4 p-4 rounded-2xl border cursor-pointer transition-all ${paymentProviderId === 'wallet' ? 'border-emerald-500 bg-emerald-50/60 shadow-xs' : 'border-slate-100 bg-slate-50 hover:border-slate-300'}`}>
@@ -1021,19 +1156,12 @@ export const CheckoutView: React.FC = () => {
 
             {availableProviders.map((provider) => {
               const isSelected = paymentProviderId === provider.id;
-              const selectable = isProviderSelectable(provider);
-              const serverEntry = serverPaymentCatalog[provider.id];
-              const isUnsupported =
-                serverEntry?.integrationSupported === false ||
-                ['fastpay', 'google_pay', 'dlocal', 'paynow', 'ozow'].includes(provider.id);
 
               return (
                 <label
                   key={provider.id}
                   className={`flex items-center gap-4 p-4 rounded-2xl border transition-colors ${
-                    !selectable
-                      ? 'border-slate-200 bg-slate-100/70 opacity-65 cursor-not-allowed'
-                      : isSelected
+                    isSelected
                       ? 'border-emerald-500 bg-emerald-50/40 cursor-pointer'
                       : 'border-slate-100 bg-slate-50 hover:border-slate-300 cursor-pointer'
                   }`}
@@ -1042,19 +1170,14 @@ export const CheckoutView: React.FC = () => {
                     type="radio" 
                     name="paymentMethod" 
                     className="sr-only" 
-                    disabled={!selectable}
                     checked={isSelected}
-                    onChange={() => {
-                      if (selectable) setPaymentProviderId(provider.id);
-                    }} 
+                    onChange={() => setPaymentProviderId(provider.id)} 
                   />
                   <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected ? 'border-emerald-600' : 'border-slate-300'}`}>
                     {isSelected && <div className="w-2.5 h-2.5 bg-emerald-600 rounded-full" />}
                   </div>
                   <div className="flex-1 flex items-center gap-3">
-                    {provider.type === 'CARD' ? (
-                      <CreditCard className={`w-6 h-6 ${isSelected ? 'text-emerald-600' : 'text-slate-400'}`} />
-                    ) : provider.type === 'CASH' ? (
+                    {provider.type === 'CASH' ? (
                       <Banknote className={`w-6 h-6 ${isSelected ? 'text-emerald-600' : 'text-slate-400'}`} />
                     ) : (
                       <div className="w-8 h-8 rounded bg-slate-200 flex items-center justify-center shrink-0">
@@ -1064,11 +1187,6 @@ export const CheckoutView: React.FC = () => {
                     <div className="flex flex-col flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className={`font-bold ${isSelected ? 'text-emerald-950' : 'text-slate-700'}`}>{provider.name}</span>
-                        {!selectable && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase tracking-wider">
-                            {isUnsupported ? 'Unavailable • Not Supported Yet' : 'Unavailable • Not Configured'}
-                          </span>
-                        )}
                         {provider.id === '1voucher' && (
                           <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase tracking-wider">
                             1Voucher PIN
@@ -1095,13 +1213,18 @@ export const CheckoutView: React.FC = () => {
                           </span>
                         )}
                         {provider.id === 'chapa' && (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase tracking-wider">
-                            ቴሌብር / CBE Birr
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-black uppercase tracking-wider">
+                            Instant Online • ቴሌብር / CBE / Card
+                          </span>
+                        )}
+                        {provider.id === 'flutterwave' && (
+                          <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 text-[10px] font-black uppercase tracking-wider">
+                            Instant Online • Card / MoMo
                           </span>
                         )}
                         {provider.id === 'telebirr' && (
                           <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 text-[10px] font-black uppercase tracking-wider">
-                            ቴሌብር Instant
+                            ቴሌብር Direct
                           </span>
                         )}
                         {provider.id === 'cbe_birr' && (
@@ -1175,7 +1298,11 @@ export const CheckoutView: React.FC = () => {
                         </div>
                         <div>
                           <span className="text-[10px] font-black uppercase text-slate-400 block">Account / Till Number:</span>
-                          <strong className="text-emerald-700 font-mono font-black text-sm">{bAccount || '62839401923'}</strong>
+                          {bAccount ? (
+                            <strong className="text-emerald-700 font-mono font-black text-sm">{bAccount}</strong>
+                          ) : (
+                            <span className="text-amber-800 font-bold text-xs">Confirm account / till via store WhatsApp below</span>
+                          )}
                         </div>
                         <div>
                           <span className="text-[10px] font-black uppercase text-slate-400 block">Account Holder:</span>
@@ -1193,7 +1320,7 @@ export const CheckoutView: React.FC = () => {
                             <span className="font-mono font-bold text-slate-800 text-xs">+{slipPhone.replace(/[^0-9]/g, '')}</span>
                           </div>
                           <a
-                            href={`https://wa.me/${slipPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${storeName}, I am preparing to pay for my EABAY order via ${selectedProvider.name}. Please confirm your account is active.`)}`}
+                            href={`https://wa.me/${slipPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${storeName}, I am preparing to pay for my EABAY order via ${selectedProvider.name}. Please confirm your account details.`)}`}
                             target="_blank"
                             rel="noreferrer"
                             className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all"
@@ -1211,7 +1338,7 @@ export const CheckoutView: React.FC = () => {
               <div className="space-y-3">
                 <div>
                   <label className="text-xs font-black text-slate-800 mb-1 block">
-                    Payment Reference / Deposit Slip Number *
+                    Payment Reference / Deposit Slip Number {paymentProofUrl || sendSlipViaWhatsapp ? '(Optional)' : '*'}
                   </label>
                   <input 
                     type="text" 
@@ -1221,11 +1348,72 @@ export const CheckoutView: React.FC = () => {
                     className="w-full p-3 rounded-xl border border-slate-200 bg-white outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 font-mono font-bold text-sm"
                   />
                 </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/95 border border-emerald-200/80 cursor-pointer text-xs text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={sendSlipViaWhatsapp}
+                    onChange={(e) => setSendSlipViaWhatsapp(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-emerald-600 rounded"
+                  />
+                  <span>
+                    <strong className="font-black text-emerald-950 block">Transfer directly &amp; send slip on WhatsApp next</strong>
+                    <span className="text-[11px] text-slate-600">Place order now and message your receipt screenshot directly to {storeName}&apos;s WhatsApp line.</span>
+                  </span>
+                </label>
+
+                <div>
+                  <label className="text-xs font-black text-slate-800 mb-1 block">
+                    Upload Payment Receipt / Transfer Proof (Optional Image or PDF)
+                  </label>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="cursor-pointer px-4 py-2.5 bg-white hover:bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-900 flex items-center gap-2 shadow-2xs transition-colors">
+                        {isUploadingProof ? <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> : <Upload className="w-4 h-4 text-emerald-600" />}
+                        <span>{isUploadingProof ? 'Uploading Proof...' : (paymentProofUrl ? 'Replace Proof File' : 'Upload Slip / Screenshot / PDF')}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,image/jpeg,image/png,image/webp"
+                          onChange={handlePaymentProofUpload}
+                          className="hidden"
+                          disabled={isUploadingProof}
+                        />
+                      </label>
+                      {paymentProofUrl && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await cloudStorageService.deleteFile(paymentProofUrl);
+                            setPaymentProofUrl('');
+                            setPaymentProofName('');
+                          }}
+                          className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-black transition-colors"
+                        >
+                          Remove Receipt
+                        </button>
+                      )}
+                    </div>
+                    <StorageUploadStatus
+                      uploading={isUploadingProof}
+                      progress={proofUploadProgress}
+                      label="Securing payment receipt in private storage..."
+                      error={proofUploadError}
+                    />
+                    {paymentProofUrl && (
+                      <ProtectedFilePreview
+                        fileUrl={paymentProofUrl}
+                        filename={paymentProofName || 'Payment Receipt'}
+                        label="Private Payment Receipt"
+                        compact
+                      />
+                    )}
+                  </div>
+                </div>
                 
                 <div className="flex items-start gap-2.5 bg-white/95 p-3 rounded-xl border border-emerald-100 text-xs text-emerald-950 font-medium">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <p>
-                    Directly after placing the order, you will be prompted to send your payment slip/screenshot to the restaurant owner's WhatsApp to begin cooking and dispatch.
+                    After placing your order, you can send your payment slip/screenshot directly to {storeName}&apos;s WhatsApp to confirm and start preparation.
                   </p>
                 </div>
               </div>

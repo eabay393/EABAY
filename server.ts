@@ -11,9 +11,11 @@ import {
   resolveTrustedAdmin,
 } from './server/security';
 import {
+  formatPersistedOrderForClient,
   getPaymentProviderCatalog,
   getPublicPaymentProviderCatalog,
   initializeProviderPayment,
+  isOnlineGatewayConfigured,
   verifyProviderPayment,
   processVerifiedWebhookEvent,
 } from './server/payments';
@@ -26,7 +28,20 @@ import {
   DemoCatalogForbiddenError,
   TrustedPricingUnavailableError,
 } from './server/pricing';
-import { commitFirestoreAtomicWrites, isFirestoreAdminConfigured } from './server/firestoreServer';
+import {
+  commitFirestoreAtomicWrites,
+  ensureFirebaseSupabaseRoleClaim,
+  getGoogleAccessTokenForScope,
+  isFirestoreAdminConfigured,
+} from './server/firestoreServer';
+import {
+  verifyFirebaseIdToken,
+} from './server/security';
+import {
+  createSupabaseStorageService,
+  decodeBase64UploadPayload,
+  StorageValidationError,
+} from './server/storage';
 
 const ADMIN_ACTION_PREFIXES = ['ADMIN_', 'VERIFICATION_APPROVE', 'VERIFICATION_REJECT', 'VERIFICATION_SUSPEND', 'SETTLEMENT_'];
 
@@ -34,6 +49,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
   const paymentStore = createPersistentPaymentStore();
+  const storageService = createSupabaseStorageService();
   const storageInfo = paymentStore.getStorageInfo();
   for (const warning of storageInfo.warnings) {
     console.warn(`[PAYMENT_STORE_WARNING] ${warning}`);
@@ -43,6 +59,52 @@ async function startServer() {
       'REQUIRE_DURABLE_PAYMENT_STORE=true refused to start because payment storage is not durable or shared.'
     );
   }
+  const supabaseProbe = await storageService.probeSupabaseStorageStatus();
+  if (supabaseProbe.sqlSetupRequired) {
+    console.warn(
+      `[SUPABASE_STORAGE_NOTICE] ${supabaseProbe.error || 'Run supabase/storage_setup.sql in Supabase SQL Editor to create buckets & RLS policies.'}`
+    );
+  } else {
+    console.log(
+      `[SUPABASE_STORAGE] Connected (${supabaseProbe.supabaseUrl}) mode=${supabaseProbe.authMode} readyBuckets=${supabaseProbe.bucketsReady.length}/9`
+    );
+  }
+
+  // Baseline security & mobile/Capacitor-friendly CORS headers
+  const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(self)');
+
+    const origin = req.headers.origin;
+    if (origin) {
+      const isAllowedLocalOrMobile =
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        origin === 'capacitor://localhost' ||
+        origin === 'https://localhost';
+      const isConfiguredOrigin = configuredCorsOrigins.includes(origin);
+      if (isAllowedLocalOrMobile || isConfiguredOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, X-Firebase-AppCheck, X-Eabay-Device'
+        );
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
 
   app.use(
     express.json({
@@ -1115,84 +1177,105 @@ async function startServer() {
   });
 
   // =========================================================================
-  // 1. GEMINI API SUITE (Powered by @google/genai & gemini-3.8-flash)
+  // 1. GEMINI API SUITE (Powered by @google/genai Interactions API)
   // =========================================================================
-  const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'EABAY-App',
-      }
-    }
-  });
+  const GEMINI_MODEL = 'gemini-4-hydrogen';
+  const getGeminiClient = () => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) return null;
+    return new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  };
 
-  app.get('/api/gemini/status', (req, res) => {
+  function extractInteractionText(interaction: any): string {
+    if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+      return interaction.output_text.trim();
+    }
+    const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
+    return outputs
+      .filter((o: any) => o?.type === 'text' && typeof o?.text === 'string')
+      .map((o: any) => o.text)
+      .join('\n')
+      .trim();
+  }
+
+  app.get('/api/gemini/status', (_req, res) => {
     const isConfigured = Boolean(process.env.GEMINI_API_KEY);
     res.json({
       configured: isConfigured,
-      model: 'gemini-3.8-flash',
-      capabilities: ['chat', 'dish-advisor', 'translation', 'smart-search']
+      model: GEMINI_MODEL,
+      capabilities: ['chat', 'dish-advisor', 'translation', 'smart-search'],
     });
   });
 
-  app.post('/api/gemini/chat', async (req, res) => {
+  app.post('/api/gemini/chat', requireAuth, async (req, res) => {
     try {
-      const { message, history = [], userLanguage = 'en' } = req.body;
+      const { message, history = [], userLanguage = 'en' } = req.body || {};
       if (!message || typeof message !== 'string') {
         return res.status(400).json({ error: 'Message text is required' });
       }
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.json({
-          reply: `Welcome to EABAY! (Note: Connect GEMINI_API_KEY in Settings > Secrets for live real-time AI responses). Based on your query: "${message}", I recommend exploring our Food, Groceries, and Express Delivery sections. You can also contact support directly via WhatsApp @eabay12.`,
-          source: 'local-fallback'
+      const aiClient = getGeminiClient();
+      if (!aiClient) {
+        return res.status(503).json({
+          configured: false,
+          error: 'GEMINI_API_KEY is not configured on the server.',
         });
       }
 
-      const promptContext = `You are the friendly, multilingual AI Assistant for "EABAY" (The World in Your Hands - African & Global Super App founded, designed, and developed by Zekeriyas Tameriat Deselagn).
+      const systemInstruction = `You are the friendly, multilingual AI Assistant for "EABAY" (The World in Your Hands - African & Global Super App).
 Key Capabilities of EABAY:
 - On-demand Food & Restaurant Delivery (Ethiopian cuisine like Injera, Doro Wat, Tibs; South African favorites like Shisanyama, Boerewors, Bunny Chow; International).
-- Groceries & Fresh Markets.
+- Groceries, Retail Shops & Fresh Markets.
 - Express Courier & Parcel Delivery.
 - EABAY School (Teacher discovery & language tutoring in Amharic, Oromo, Tigrinya, English, Zulu, Xhosa, Afrikaans).
-- EABAY Payments (Cash on Delivery, Manual Bank Transfers, and configured Paystack, Chapa, Flutterwave, and PayFast gateways).
-- Official Social & WhatsApp channel: @eabay12.
+- EABAY Pre-Launch Checkout: Direct Bank Transfer, Mobile Money Proof Upload, and Cash on Delivery (online payment gateways are intentionally skipped for pre-launch).
+- Official WhatsApp support channel: @eabay12.
+User Language: ${userLanguage}. Respond concisely and helpfully.`;
 
-User Language: ${userLanguage}.
-Respond concisely, warmly, and helpfully. Suggest specific menu items, store categories, or navigation actions where applicable.
+      const recentHistory = Array.isArray(history)
+        ? history
+            .slice(-6)
+            .map((h: any) => `${h?.role === 'user' ? 'User' : 'Assistant'}: ${String(h?.text || '').slice(0, 400)}`)
+            .join('\n')
+        : '';
 
-Conversation history:
-${history.map((h: any) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.text}`).join('\n')}
-
-User: ${message}
-Assistant:`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: promptContext,
+      const interaction = await aiClient.interactions.create({
+        model: GEMINI_MODEL,
+        system_instruction: systemInstruction,
+        input: recentHistory ? `${recentHistory}\nUser: ${message}` : message,
+        store: false,
       });
 
-      const reply = response.text || 'How can I assist you with EABAY today?';
-      res.json({ reply, source: 'gemini-3.8-flash' });
+      const reply = extractInteractionText(interaction) || 'How can I assist you with EABAY today?';
+      res.json({ reply, source: GEMINI_MODEL });
     } catch (err: any) {
       console.error('Gemini API Error:', err);
       res.status(500).json({
         error: 'Failed to generate AI response',
-        details: err?.message || String(err)
+        details: err?.message || String(err),
       });
     }
   });
 
-  app.post('/api/gemini/dish-advisor', async (req, res) => {
+  app.post('/api/gemini/dish-advisor', requireAuth, async (req, res) => {
     try {
-      const { dishName, dietaryPreferences, language = 'en' } = req.body;
-      if (!dishName) return res.status(400).json({ error: 'Dish name required' });
+      const { dishName, dietaryPreferences, language = 'en' } = req.body || {};
+      if (!dishName || typeof dishName !== 'string') {
+        return res.status(400).json({ error: 'Dish name required' });
+      }
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.json({
-          description: `${dishName} is a popular regional delicacy on EABAY, prepared fresh with authentic spices.`,
-          allergens: ['Verify with restaurant'],
-          ingredients: ['Fresh regional ingredients']
+      const aiClient = getGeminiClient();
+      if (!aiClient) {
+        return res.status(503).json({
+          configured: false,
+          error: 'GEMINI_API_KEY is not configured on the server.',
         });
       }
 
@@ -1213,17 +1296,19 @@ Return a structured response in plain JSON without markdown formatting:
   "suggestedPairing": "Beverage or side dish recommendation"
 }`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: prompt,
+      const interaction = await aiClient.interactions.create({
+        model: GEMINI_MODEL,
+        input: prompt,
+        store: false,
       });
 
-      let parsed = {};
+      const rawText = extractInteractionText(interaction);
+      let parsed: Record<string, any> = {};
       try {
-        const cleaned = (response.text || '{}').replace(/```json/g, '').replace(/```/g, '').trim();
-        parsed = JSON.parse(cleaned);
-      } catch (parseErr) {
-        parsed = { description: response.text };
+        const cleaned = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
+        parsed = JSON.parse(cleaned || '{}');
+      } catch {
+        parsed = { description: rawText };
       }
 
       res.json(parsed);
@@ -1239,42 +1324,98 @@ Return a structured response in plain JSON without markdown formatting:
   const WHATSAPP_BUSINESS_NUMBER = process.env.WHATSAPP_PHONE_NUMBER || '+27732154120';
   const WHATSAPP_USERNAME = '@eabay12';
 
-  app.get('/api/whatsapp/config', (req, res) => {
+  app.get('/api/whatsapp/config', (_req, res) => {
+    const cloudApiConfigured = Boolean(
+      process.env.WHATSAPP_CLOUD_API_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
+    );
     res.json({
       configured: true,
+      cloudApiConfigured,
       businessUsername: WHATSAPP_USERNAME,
       businessPhoneNumber: WHATSAPP_BUSINESS_NUMBER,
       directChatBaseUrl: `https://wa.me/${WHATSAPP_BUSINESS_NUMBER.replace(/\D/g, '')}`,
-      enabledServices: ['ORDER_UPDATES', 'LIVE_CUSTOMER_SUPPORT', 'MERCHANT_INQUIRIES', 'COURIER_DISPATCH']
+      enabledServices: ['ORDER_UPDATES', 'LIVE_CUSTOMER_SUPPORT', 'MERCHANT_INQUIRIES', 'COURIER_DISPATCH'],
     });
   });
 
-  app.post('/api/whatsapp/send-order-update', requireAuth, (req, res) => {
-    const { orderId, customerPhone, customerName, status, totalAmount, currency = 'ZAR', restaurantName } = req.body;
-    
+  app.post('/api/whatsapp/send-order-update', requireAuth, async (req, res) => {
+    const { orderId, customerPhone, status, totalAmount, currency = 'ZAR', restaurantName } = req.body || {};
+
     const statusMessages: Record<string, string> = {
       CONFIRMED: `🎉 Your EABAY order #${orderId?.slice(-6) || '101'} from *${restaurantName || 'EABAY Store'}* has been confirmed! Total: ${currency} ${totalAmount}. Preparing now.`,
       PREPARING: `👨‍🍳 *${restaurantName || 'EABAY Store'}* is preparing your fresh order #${orderId?.slice(-6) || '101'}.`,
       ON_THE_WAY: `🛵 Your EABAY courier is on the move with your order #${orderId?.slice(-6) || '101'}. Track live on EABAY!`,
-      DELIVERED: `✅ Your order #${orderId?.slice(-6) || '101'} has been delivered! Enjoy your meal. Connect with us on WhatsApp @eabay12 for feedback.`
+      DELIVERED: `✅ Your order #${orderId?.slice(-6) || '101'} has been delivered! Enjoy your meal. Connect with us on WhatsApp @eabay12 for feedback.`,
     };
 
-    const messageText = statusMessages[status] || `Update on your EABAY order #${orderId?.slice(-6) || '101'}: Status is now ${status}.`;
+    const messageText =
+      statusMessages[status] || `Update on your EABAY order #${orderId?.slice(-6) || '101'}: Status is now ${status}.`;
+    const directUrl = `https://wa.me/${(customerPhone || WHATSAPP_BUSINESS_NUMBER).replace(/\D/g, '')}?text=${encodeURIComponent(messageText)}`;
 
-    // Simulated dispatch / Cloud API bridge
-    const dispatchLog = {
-      messageId: `wa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      recipient: customerPhone || 'Customer Phone',
-      channel: 'WHATSAPP_BUSINESS_CLOUD_API',
-      text: messageText,
-      timestamp: Date.now(),
-      status: 'DISPATCHED'
-    };
+    const cloudToken = process.env.WHATSAPP_CLOUD_API_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+
+    if (cloudToken && phoneNumberId && customerPhone) {
+      try {
+        const waRes = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(phoneNumberId)}/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cloudToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: String(customerPhone).replace(/\D/g, ''),
+            type: 'text',
+            text: { body: messageText },
+          }),
+        });
+        const waJson = (await waRes.json().catch(() => ({}))) as any;
+        if (!waRes.ok) {
+          return res.status(502).json({
+            success: false,
+            configured: true,
+            error: waJson?.error?.message || `WhatsApp Cloud API HTTP ${waRes.status}`,
+            directUrl,
+          });
+        }
+        return res.json({
+          success: true,
+          configured: true,
+          mode: 'WHATSAPP_BUSINESS_CLOUD_API',
+          dispatchLog: {
+            messageId: waJson?.messages?.[0]?.id || `wa-${Date.now()}`,
+            recipient: customerPhone,
+            channel: 'WHATSAPP_BUSINESS_CLOUD_API',
+            text: messageText,
+            timestamp: Date.now(),
+            status: 'DISPATCHED',
+          },
+          directUrl,
+        });
+      } catch (err: any) {
+        return res.status(502).json({
+          success: false,
+          configured: true,
+          error: err?.message || 'WhatsApp Cloud API request failed',
+          directUrl,
+        });
+      }
+    }
 
     res.json({
       success: true,
-      dispatchLog,
-      directUrl: `https://wa.me/${(customerPhone || WHATSAPP_BUSINESS_NUMBER).replace(/\D/g, '')}?text=${encodeURIComponent(messageText)}`
+      configured: false,
+      mode: 'DIRECT_LINK_ONLY',
+      dispatchLog: {
+        messageId: `wa-link-${Date.now()}`,
+        recipient: customerPhone || 'Customer Phone',
+        channel: 'WHATSAPP_DIRECT_LINK',
+        text: messageText,
+        timestamp: Date.now(),
+        status: 'READY_TO_SEND',
+      },
+      directUrl,
     });
   });
 
@@ -1301,54 +1442,351 @@ Return a structured response in plain JSON without markdown formatting:
   });
 
   // =========================================================================
-  // 3. GOOGLE CLOUD STORAGE & CLOUD ASSET MANAGEMENT
+  // 3. SUPABASE STORAGE INTEGRATION (SOLE STORAGE PROVIDER + FIREBASE AUTH)
   // =========================================================================
-  const storageUploadsMap = new Map<string, { id: string; filename: string; mimeType: string; url: string; sizeBytes: number; uploadedAt: number }>();
-
-  app.get('/api/storage/config', (req, res) => {
+  app.post('/api/auth/supabase-claim', requireAuth, async (req, res) => {
+    const authUser = req.authUser!;
+    const result = await ensureFirebaseSupabaseRoleClaim(authUser.uid, authUser.claims || {});
     res.json({
-      provider: 'Google Cloud Storage',
-      bucket: process.env.GCS_BUCKET_NAME || 'eabay-global-storage.appspot.com',
-      cdnHost: 'https://storage.googleapis.com',
-      supportedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'],
-      maxSizeMb: 15
+      success: true,
+      uid: authUser.uid,
+      hasAuthenticatedRoleClaim: authUser.claims?.role === 'authenticated' || result.updated,
+      updated: result.updated,
+      reason: result.reason,
     });
   });
 
-  app.post('/api/storage/upload', requireAuth, (req, res) => {
-    const { filename, base64Data, mimeType, folder = 'general' } = req.body || {};
-    if (!filename || !mimeType) {
-      return res.status(400).json({ error: 'Filename and mimeType are required' });
+  app.get('/api/storage/config', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const config = await storageService.getPublicConfig(forceRefresh);
+    res.json(config);
+  });
+
+  app.post('/api/storage/verify-auth', requireAuth, async (req, res) => {
+    const authUser = req.authUser!;
+    const firebaseIdToken = extractBearerToken(req);
+    if (!firebaseIdToken) {
+      return res.status(401).json({ success: false, errorCode: 'AUTH_REQUIRED', error: 'Firebase ID token is required.' });
+    }
+    const rawBucket = typeof req.body?.bucket === 'string' ? req.body.bucket : 'profile-images';
+    const report = await storageService.verifyFirebaseJwtIntegration(
+      firebaseIdToken,
+      authUser.uid,
+      rawBucket === 'product-images' ? 'product-images' : 'profile-images'
+    );
+    return res.json({ success: report.thirdPartyJwtAccepted && report.rlsWriteReady, ...report });
+  });
+
+  app.post(
+    '/api/storage/upload',
+    requireAuth,
+    express.raw({
+      type: ['multipart/form-data', 'application/octet-stream', 'image/*', 'application/pdf'],
+      limit: '16mb',
+    }),
+    async (req, res) => {
+      try {
+        const authUser = req.authUser!;
+        const firebaseIdToken = extractBearerToken(req) || undefined;
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+
+        let filename = '';
+        let mimeType = '';
+        let bucketOrFolder = 'application-media';
+        let entityId: string | undefined;
+        let entityType: string | undefined;
+        let replacePreviousFileId: string | undefined;
+        let replacePreviousUrl: string | undefined;
+        let deduplicate = true;
+        let bytes: Buffer | null = null;
+
+        if (contentType.startsWith('multipart/form-data')) {
+          if (!Buffer.isBuffer(req.body)) {
+            return res.status(400).json({ error: 'Malformed multipart upload body.' });
+          }
+          const webReq = new Request('http://localhost/api/storage/upload', {
+            method: 'POST',
+            headers: { 'content-type': String(req.headers['content-type']) },
+            body: new Uint8Array(req.body),
+          });
+          const formData = await webReq.formData();
+          const uploadedEntry = formData.get('file');
+          if (!uploadedEntry || typeof uploadedEntry === 'string') {
+            return res.status(400).json({ error: 'Multipart form field "file" is required.' });
+          }
+          filename = String(formData.get('filename') || uploadedEntry.name || 'upload');
+          mimeType = uploadedEntry.type || String(formData.get('mimeType') || '');
+          bucketOrFolder = String(formData.get('bucket') || formData.get('folder') || 'application-media');
+          const rawEntityId = formData.get('entityId');
+          entityId = rawEntityId ? String(rawEntityId) : undefined;
+          const rawEntityType = formData.get('entityType');
+          entityType = rawEntityType ? String(rawEntityType) : undefined;
+          const rawReplaceId = formData.get('replacePreviousFileId');
+          replacePreviousFileId = rawReplaceId ? String(rawReplaceId) : undefined;
+          const rawReplaceUrl = formData.get('replacePreviousUrl');
+          replacePreviousUrl = rawReplaceUrl ? String(rawReplaceUrl) : undefined;
+          if (formData.get('deduplicate') === 'false') deduplicate = false;
+          bytes = Buffer.from(await uploadedEntry.arrayBuffer());
+        } else if (
+          Buffer.isBuffer(req.body) &&
+          (contentType.startsWith('image/') ||
+            contentType.startsWith('application/pdf') ||
+            contentType.startsWith('application/octet-stream'))
+        ) {
+          filename = String(req.headers['x-filename'] || 'upload');
+          mimeType = String(
+            req.headers['x-mime-type'] ||
+              (contentType.split(';')[0] === 'application/octet-stream' ? '' : contentType.split(';')[0])
+          );
+          bucketOrFolder = String(req.headers['x-bucket'] || req.headers['x-folder'] || 'application-media');
+          entityId = req.headers['x-entity-id'] ? String(req.headers['x-entity-id']) : undefined;
+          entityType = req.headers['x-entity-type'] ? String(req.headers['x-entity-type']) : undefined;
+          bytes = req.body;
+        } else {
+          const {
+            filename: bodyName,
+            base64Data,
+            mimeType: bodyMime,
+            bucket: bodyBucket,
+            folder: bodyFolder,
+            entityId: bodyEntityId,
+            entityType: bodyEntityType,
+            replacePreviousFileId: bodyReplaceId,
+            replacePreviousUrl: bodyReplaceUrl,
+            deduplicate: bodyDedup,
+          } = req.body || {};
+          if (!bodyName || !base64Data) {
+            return res.status(400).json({
+              error: 'filename and file payload (multipart file or base64Data) are required.',
+            });
+          }
+          filename = String(bodyName);
+          bucketOrFolder = String(bodyBucket || bodyFolder || 'application-media');
+          entityId = bodyEntityId ? String(bodyEntityId) : undefined;
+          entityType = bodyEntityType ? String(bodyEntityType) : undefined;
+          replacePreviousFileId = bodyReplaceId ? String(bodyReplaceId) : undefined;
+          replacePreviousUrl = bodyReplaceUrl ? String(bodyReplaceUrl) : undefined;
+          if (bodyDedup === false) deduplicate = false;
+          const decoded = decodeBase64UploadPayload(String(base64Data));
+          bytes = decoded.buffer;
+          mimeType = String(bodyMime || decoded.embeddedMime || '');
+        }
+
+        const result = await storageService.uploadFile({
+          ownerUid: authUser.uid,
+          ownerEmail: authUser.email,
+          firebaseIdToken,
+          filename,
+          mimeType: mimeType || undefined,
+          bucket: bucketOrFolder,
+          entityId,
+          entityType,
+          replacePreviousFileId,
+          replacePreviousUrl,
+          deduplicate,
+          bytes,
+        });
+
+        return res.status(201).json(result);
+      } catch (err: any) {
+        if (err instanceof StorageValidationError) {
+          return res.status(err.httpStatus).json({
+            success: false,
+            errorCode: err.code,
+            error: err.message,
+          });
+        }
+        return res.status(500).json({
+          success: false,
+          errorCode: 'STORAGE_UPLOAD_FAILED',
+          error: err?.message || 'File upload failed.',
+        });
+      }
+    }
+  );
+
+  app.post('/api/storage/signed-url', requireAuth, async (req, res) => {
+    const authUser = req.authUser!;
+    const adminCtx = resolveTrustedAdmin(authUser);
+    const firebaseIdToken = extractBearerToken(req) || undefined;
+    const { fileId, bucket, objectPath, expiresInSeconds } = req.body || {};
+
+    const result = await storageService.getSignedAccessUrl(
+      { fileId, bucket, objectPath, expiresInSeconds },
+      { uid: authUser.uid, isAdmin: Boolean(adminCtx), firebaseIdToken }
+    );
+
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        errorCode: result.code,
+        error: result.error,
+      });
     }
 
-    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
-    if (!allowedMimes.includes(mimeType)) {
-      return res.status(400).json({ error: 'Unsupported MIME type' });
-    }
+    return res.json({
+      success: true,
+      signedUrl: result.signedUrl,
+      expiresAt: result.expiresAt,
+      bucket: result.bucket,
+      objectPath: result.objectPath,
+    });
+  });
 
-    const fileId = `gcs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const cleanFilename = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_');
-    const cleanFolder = String(folder).replace(/[^a-zA-Z0-9_-]/g, '_');
-
-    const cloudUrl = `https://storage.googleapis.com/${process.env.GCS_BUCKET_NAME || 'eabay-global-storage.appspot.com'}/${cleanFolder}/${fileId}_${cleanFilename}`;
-
-    const record = {
-      id: fileId,
-      filename: cleanFilename,
-      mimeType,
-      url: base64Data ? base64Data : cloudUrl,
-      sizeBytes: base64Data ? Math.round((base64Data.length * 3) / 4) : 1024,
-      uploadedAt: Date.now()
-    };
-
-    storageUploadsMap.set(fileId, record);
+  app.get('/api/storage/files', requireAuth, (req, res) => {
+    const authUser = req.authUser!;
+    const adminCtx = resolveTrustedAdmin(authUser);
+    const bucket = typeof req.query.bucket === 'string'
+      ? req.query.bucket
+      : typeof req.query.folder === 'string'
+        ? req.query.folder
+        : undefined;
+    const includeAll = req.query.all === 'true' && Boolean(adminCtx);
+    const files = includeAll
+      ? storageService.listAllActiveFiles(500)
+      : storageService.listFilesForOwner(authUser.uid, bucket);
+    const usage = storageService.getUserUsage(authUser.uid);
 
     res.json({
       success: true,
-      fileId,
-      publicUrl: record.url,
-      storageReference: `gs://${process.env.GCS_BUCKET_NAME || 'eabay-global-storage.appspot.com'}/${cleanFolder}/${fileId}`,
-      uploadedAt: record.uploadedAt
+      usage,
+      files: files.map((f) => ({
+        fileId: f.fileId,
+        ownerUid: f.ownerUid,
+        filename: f.originalFilename,
+        bucket: f.bucket,
+        objectPath: f.objectPath,
+        entityId: f.entityId,
+        entityType: f.entityType,
+        mimeType: f.mimeType,
+        sizeBytes: f.sizeBytes,
+        sha256: f.sha256,
+        isPrivate: f.isPrivate,
+        url: f.isPrivate ? `/api/storage/files/${encodeURIComponent(f.fileId)}` : f.publicUrl || `/api/storage/files/${encodeURIComponent(f.fileId)}`,
+        publicUrl: f.publicUrl,
+        downloadUrl: `/api/storage/files/${encodeURIComponent(f.fileId)}?download=1`,
+        uploadedAt: f.createdAt,
+      })),
+    });
+  });
+
+  app.get('/api/storage/files/:fileId', async (req, res) => {
+    const fileId = String(req.params.fileId || '').trim();
+    if (!fileId || fileId.length > 128) {
+      return res.status(400).json({ error: 'Invalid fileId' });
+    }
+
+    let requester: { uid: string; isAdmin?: boolean; firebaseIdToken?: string } | null = null;
+    const token = extractBearerToken(req);
+    if (token) {
+      try {
+        const verified = await verifyFirebaseIdToken(token);
+        const adminCtx = resolveTrustedAdmin(verified);
+        requester = { uid: verified.uid, isAdmin: Boolean(adminCtx), firebaseIdToken: token };
+      } catch {
+        requester = null;
+      }
+    }
+
+    const result = await storageService.readFileBytes(fileId, requester);
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({
+        errorCode: result.code,
+        error: result.error,
+      });
+    }
+
+    const disposition = req.query.download === '1' || req.query.download === 'true' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', result.metadata.mimeType);
+    res.setHeader('Content-Length', String(result.bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Disposition',
+      `${disposition}; filename="${result.metadata.originalFilename.replace(/"/g, '')}"`
+    );
+    res.setHeader(
+      'Cache-Control',
+      result.metadata.isPrivate ? 'private, no-store, max-age=0' : 'public, max-age=3600'
+    );
+    return res.send(result.bytes);
+  });
+
+  app.delete('/api/storage/files/:fileId', requireAuth, async (req, res) => {
+    const fileId = String(req.params.fileId || '').trim();
+    const authUser = req.authUser!;
+    const adminCtx = resolveTrustedAdmin(authUser);
+    const firebaseIdToken = extractBearerToken(req) || undefined;
+
+    const result = await storageService.deleteFile(fileId, {
+      uid: authUser.uid,
+      isAdmin: Boolean(adminCtx),
+      firebaseIdToken,
+    });
+
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        errorCode: result.code,
+        error: result.error,
+      });
+    }
+
+    return res.json({
+      success: true,
+      fileId: result.fileId,
+      bucket: result.bucket,
+      objectPath: result.objectPath,
+      deletedAt: Date.now(),
+    });
+  });
+
+  app.post('/api/storage/delete-by-url', requireAuth, async (req, res) => {
+    const authUser = req.authUser!;
+    const adminCtx = resolveTrustedAdmin(authUser);
+    const firebaseIdToken = extractBearerToken(req) || undefined;
+    const { url, bucket, objectPath } = req.body || {};
+
+    const result = await storageService.deleteByLocation(
+      { url, bucket, objectPath },
+      { uid: authUser.uid, isAdmin: Boolean(adminCtx), firebaseIdToken }
+    );
+
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        errorCode: result.code,
+        error: result.error,
+      });
+    }
+
+    return res.json({
+      success: true,
+      fileId: result.fileId,
+      bucket: result.bucket,
+      objectPath: result.objectPath,
+      deletedAt: Date.now(),
+    });
+  });
+
+  app.post('/api/storage/cleanup', requireAuth, async (req, res) => {
+    const authUser = req.authUser!;
+    const adminCtx = resolveTrustedAdmin(authUser);
+    const firebaseIdToken = extractBearerToken(req) || undefined;
+    const { referencedUrlsOrPaths, olderThanHours, targetOwnerUid } = req.body || {};
+
+    const report = await storageService.cleanupUnusedFiles({
+      requester: { uid: authUser.uid, isAdmin: Boolean(adminCtx), firebaseIdToken },
+      referencedUrlsOrPaths: Array.isArray(referencedUrlsOrPaths) ? referencedUrlsOrPaths : [],
+      olderThanMs:
+        typeof olderThanHours === 'number' && olderThanHours > 0
+          ? olderThanHours * 3600 * 1000
+          : undefined,
+      targetOwnerUid: typeof targetOwnerUid === 'string' ? targetOwnerUid : undefined,
+    });
+
+    return res.json({
+      success: true,
+      ...report,
     });
   });
 
@@ -1549,6 +1987,21 @@ Return a structured response in plain JSON without markdown formatting:
     }
   });
 
+  app.get('/api/orders/my', requireAuth, async (req, res) => {
+    try {
+      const orders = await paymentStore.listOrdersByCustomer(req.authUser!.uid);
+      res.json({
+        success: true,
+        orders: orders.map((order) => formatPersistedOrderForClient(order)),
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err?.message || 'Failed to load orders.',
+      });
+    }
+  });
+
   app.get('/api/payments/methods', (_req, res) => {
     const catalog = getPublicPaymentProviderCatalog();
     res.json({
@@ -1570,6 +2023,15 @@ Return a structured response in plain JSON without markdown formatting:
       callbackUrl,
     } = req.body || {};
 
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const requestOrigin =
+      typeof req.headers.origin === 'string' && req.headers.origin
+        ? req.headers.origin
+        : forwardedHost
+        ? `${forwardedProto || 'http'}://${forwardedHost}`
+        : undefined;
+
     const result = await initializeProviderPayment(
       {
         gateway,
@@ -1582,6 +2044,7 @@ Return a structured response in plain JSON without markdown formatting:
         customerName: customerName || req.authUser!.name,
         customerPhone,
         callbackUrl,
+        requestOrigin,
       },
       paymentStore,
       { rawPayload: req.body || {} }
@@ -1591,8 +2054,9 @@ Return a structured response in plain JSON without markdown formatting:
   });
 
   app.post('/api/payments/verify', requireAuth, async (req, res) => {
-    const { transactionId, reference, providerTransactionId } = req.body || {};
-    if (!transactionId && !reference) {
+    const { transactionId, reference, tx_ref, trx_ref, providerTransactionId } = req.body || {};
+    const resolvedReference = reference || tx_ref || trx_ref;
+    if (!transactionId && !resolvedReference) {
       return res.status(400).json({
         success: false,
         verified: false,
@@ -1604,7 +2068,7 @@ Return a structured response in plain JSON without markdown formatting:
     const result = await verifyProviderPayment(
       {
         transactionId,
-        reference,
+        reference: resolvedReference,
         providerTransactionId,
         requesterUid: req.authUser!.uid,
         isAdmin,
@@ -1613,6 +2077,48 @@ Return a structured response in plain JSON without markdown formatting:
     );
 
     res.status(result.httpStatus).json(result.body);
+  });
+
+  // Chapa GET callback URL / webhook ping handler (never trusts query status; verifies directly via Chapa Verify API)
+  app.get('/api/payments/webhook/chapa', async (req, res) => {
+    const ref = String(
+      req.query.merchant_reference ||
+        req.query.trx_ref ||
+        req.query.tx_ref ||
+        req.query.chapa_reference ||
+        ''
+    ).trim();
+    if (!ref) {
+      return res.status(200).json({
+        ok: true,
+        received: true,
+        endpoint: 'chapa-webhook',
+        configured: isOnlineGatewayConfigured('chapa'),
+      });
+    }
+    const tx = await paymentStore.getTransactionByReference(ref);
+    if (!tx) {
+      return res.status(404).json({ received: true, verified: false, errorCode: 'TRANSACTION_NOT_FOUND', error: 'Unknown transaction reference.' });
+    }
+    const result = await verifyProviderPayment(
+      {
+        transactionId: tx.transactionId,
+        reference: tx.reference,
+        requesterUid: tx.customerId,
+        isAdmin: false,
+      },
+      paymentStore
+    );
+    res.status(result.httpStatus).json({ received: true, ...result.body });
+  });
+
+  app.get('/api/payments/webhook/flutterwave', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      received: true,
+      endpoint: 'flutterwave-webhook',
+      configured: isOnlineGatewayConfigured('flutterwave'),
+    });
   });
 
   app.post('/api/payments/webhook/:provider', async (req, res) => {
@@ -1657,9 +2163,24 @@ Return a structured response in plain JSON without markdown formatting:
     });
   });
 
-  app.post('/api/giveaway/spin', (req, res) => {
-    const { userId, orderAmount, paymentGateway } = req.body;
-    
+  const lastGiveawaySpinByUid = new Map<string, number>();
+  const GIVEAWAY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+  app.post('/api/giveaway/spin', requireAuth, (req, res) => {
+    const uid = req.authUser!.uid;
+    const { paymentGateway } = req.body || {};
+    const now = Date.now();
+    const lastSpinAt = lastGiveawaySpinByUid.get(uid) || 0;
+
+    if (now - lastSpinAt < GIVEAWAY_COOLDOWN_MS) {
+      return res.status(429).json({
+        success: false,
+        error: 'You have already used your daily giveaway spin. Try again tomorrow.',
+      });
+    }
+
+    lastGiveawaySpinByUid.set(uid, now);
+
     // Select prize randomly
     const random = Math.random();
     let accumulated = 0;
@@ -1676,8 +2197,9 @@ Return a structured response in plain JSON without markdown formatting:
     res.json({
       success: true,
       won: true,
+      uid,
       prize: selectedPrize,
-      claimCode: `WIN-${Date.now().toString(36).toUpperCase()}`,
+      claimCode: `WIN-${now.toString(36).toUpperCase()}`,
       congratulationsMessage: `🎉 Congratulations! You won ${selectedPrize.title} for using ${paymentGateway || 'EABAY Payment'}!`
     });
   });
@@ -1689,7 +2211,7 @@ Return a structured response in plain JSON without markdown formatting:
 
   app.post('/api/fcm/register-token', requireAuth, (req, res) => {
     const { token, device = 'Web Browser' } = req.body || {};
-    if (!token) return res.status(400).json({ error: 'FCM Token required' });
+    if (!token || typeof token !== 'string') return res.status(400).json({ error: 'FCM Token required' });
 
     fcmTokensMap.set(token, {
       token,
@@ -1705,16 +2227,68 @@ Return a structured response in plain JSON without markdown formatting:
     });
   });
 
-  app.post('/api/fcm/send-push', requireAdmin, (req, res) => {
-    const { title, body } = req.body || {};
+  app.post('/api/fcm/send-push', requireAdmin, async (req, res) => {
+    const { title, body, token, topic } = req.body || {};
+    if (!title || !body) {
+      return res.status(400).json({ error: 'Notification title and body are required.' });
+    }
+    if (!token && !topic) {
+      return res.status(400).json({ error: 'Target FCM device token or topic is required.' });
+    }
 
-    res.json({
-      success: true,
-      dispatched: true,
-      messageId: `fcm-msg-${Date.now()}`,
-      notification: { title, body },
-      timestamp: Date.now()
-    });
+    const saToken = await getGoogleAccessTokenForScope(
+      'https://www.googleapis.com/auth/firebase.messaging',
+      { allowAdc: false }
+    );
+    if (!saToken?.token || !ACTIVE_FIREBASE_PROJECT_ID) {
+      return res.status(503).json({
+        success: false,
+        configured: false,
+        error: 'FIREBASE_SERVICE_ACCOUNT_JSON is required to dispatch real FCM HTTP v1 push notifications.',
+      });
+    }
+
+    try {
+      const fcmRes = await fetch(
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(ACTIVE_FIREBASE_PROJECT_ID)}/messages:send`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${saToken.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            message: {
+              ...(token ? { token: String(token) } : { topic: String(topic) }),
+              notification: { title: String(title), body: String(body) },
+            },
+          }),
+        }
+      );
+
+      const fcmJson = (await fcmRes.json().catch(() => ({}))) as any;
+      if (!fcmRes.ok) {
+        return res.status(502).json({
+          success: false,
+          configured: true,
+          error: fcmJson?.error?.message || `FCM HTTP ${fcmRes.status}`,
+        });
+      }
+
+      res.json({
+        success: true,
+        dispatched: true,
+        messageId: fcmJson?.name || `fcm-v1-${Date.now()}`,
+        notification: { title, body },
+        timestamp: Date.now(),
+      });
+    } catch (err: any) {
+      res.status(502).json({
+        success: false,
+        configured: true,
+        error: err?.message || 'FCM HTTP v1 request failed',
+      });
+    }
   });
 
   // Serve the frontend

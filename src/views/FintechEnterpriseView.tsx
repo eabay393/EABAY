@@ -10,6 +10,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { fintechEnterpriseService } from '../lib/fintech/fintechEnterpriseService';
 import { walletService } from '../lib/wallet/walletService';
+import { notifyUser } from '../lib/uiFeedback';
 import { 
   MicroLendingLoan, 
   CreditScoreProfile, 
@@ -801,8 +802,13 @@ export const FintechEnterpriseView: React.FC = () => {
                         </button>
 
                         <button
-                          onClick={() => alert(`Apple Pay / Google Wallet NFC Token dispatched to your device.`)}
-                          className="py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-black text-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+                          onClick={() =>
+                            notifyUser(
+                              'Apple Pay / Google Wallet provisioning is disabled until external payment verification is completed post-launch.',
+                              'warning'
+                            )
+                          }
+                          className="py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-black text-slate-800 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <Smartphone className="w-3.5 h-3.5 text-slate-600" />
                           Add to Apple/GPay
@@ -946,8 +952,18 @@ export const FintechEnterpriseView: React.FC = () => {
               </div>
 
               <button
-                onClick={() => alert("CSV bulk disbursement template downloaded. Upload recipient batches anytime.")}
-                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors self-start sm:self-center"
+                onClick={() => {
+                  const template = 'recipient_name,role,account_or_phone,bank_or_provider,currency,amount,reference\n';
+                  const blob = new Blob([template], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'eabay-payroll-batch-template.csv';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  notifyUser('Downloaded CSV payroll batch template.', 'success');
+                }}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors self-start sm:self-center cursor-pointer"
               >
                 <Download className="w-4 h-4" /> Download Batch CSV
               </button>

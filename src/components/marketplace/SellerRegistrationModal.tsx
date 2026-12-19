@@ -2,11 +2,16 @@ import React, { useState } from 'react';
 import { 
   X, Store, User, Mail, Phone, Globe, MapPin, FileText, 
   Upload, ShieldCheck, CheckCircle2, ArrowRight, ArrowLeft,
-  Truck, DollarSign, Clock, AlertCircle, Sparkles, Building2
+  Truck, DollarSign, Clock, AlertCircle, Sparkles, Building2, Loader2
 } from 'lucide-react';
-import { Shop, VerificationDocument, SellerStatus } from '../../types';
+import { Shop, VerificationDocument } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
 import { DEMO_PRODUCT_CATEGORIES } from '../../data';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
+import { auth, db } from '../../lib/firebase';
+import { doc, setDoc } from 'firebase/firestore';
+import { formatFirebaseAuthError, upsertFirebaseUserProfile } from '../../lib/authHelpers';
 
 interface SellerRegistrationModalProps {
   onClose: () => void;
@@ -22,6 +27,10 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedShopId, setSubmittedShopId] = useState<string | null>(null);
+  const [draftShopId] = useState(() => `shop-${Date.now()}`);
+  const [uploadingField, setUploadingField] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Form Fields
   const [formData, setFormData] = useState({
@@ -59,12 +68,42 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
     payoutAccountHolder: '',
     // Document Uploads
     tradeLicenseDocName: 'trade_license_scan.pdf',
+    tradeLicenseDocUrl: '',
     identityDocName: 'national_id_scan.pdf',
-    taxCertDocName: 'tax_pin_cert.pdf'
+    identityDocUrl: '',
+    taxCertDocName: 'tax_pin_cert.pdf',
+    taxCertDocUrl: ''
   });
 
   const handleChange = (field: string, value: any) => {
     setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  const handleRealFileUpload = async (
+    file: File,
+    folder: 'product-images' | 'business-banners' | 'verification-documents',
+    nameField: string,
+    urlField: string
+  ) => {
+    setUploadingField(urlField);
+    setUploadProgress(0);
+    setUploadError(null);
+    const prevUrl = (formData as any)[urlField] as string | undefined;
+    const res = await cloudStorageService.replaceFile(prevUrl, file, file.name, folder, {
+      entityId: draftShopId,
+      entityType: `seller_onboarding_${urlField}`,
+      onProgress: setUploadProgress,
+    });
+    setUploadingField(null);
+    if (!res.success || !res.url) {
+      setUploadError(res.error || 'Upload failed. Please sign in to upload files.');
+      return;
+    }
+    setFormData(prev => ({
+      ...prev,
+      ...(nameField ? { [nameField]: file.name } : {}),
+      [urlField]: res.url,
+    }));
   };
 
   const handleNextStep = (e: React.FormEvent) => {
@@ -76,130 +115,144 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
     }
   };
 
-  const handleSubmitApplication = () => {
-    setIsSubmitting(true);
-
-    const newShopId = `shop-${Date.now()}`;
-    const verificationDocs: VerificationDocument[] = [
-      {
-        id: `doc-${Date.now()}-1`,
-        type: 'Commercial Trade License',
-        name: formData.tradeLicenseDocName || 'trade_license.pdf',
-        status: 'PENDING',
-        uploadedAt: Date.now()
-      },
-      {
-        id: `doc-${Date.now()}-2`,
-        type: 'Government Issued Identity Document',
-        name: formData.identityDocName || 'owner_id.pdf',
-        status: 'PENDING',
-        uploadedAt: Date.now()
-      },
-      {
-        id: `doc-${Date.now()}-3`,
-        type: 'Tax Identification Certificate',
-        name: formData.taxCertDocName || 'tax_certificate.pdf',
-        status: 'PENDING',
-        uploadedAt: Date.now()
-      }
-    ];
-
-    const newShop: Shop = {
-      id: newShopId,
-      ownerId: user?.uid || `guest-seller-${Date.now()}`,
-      ownerName: formData.ownerName,
-      name: formData.storeName,
-      logoUrl: formData.logoUrl,
-      coverUrl: formData.coverUrl,
-      email: formData.email,
-      phone: formData.phone,
-      whatsapp: formData.whatsapp || formData.phone,
-      website: formData.website,
-      socialLinks: {
-        instagram: formData.instagram ? `https://instagram.com/${formData.instagram.replace('@', '')}` : undefined,
-        facebook: formData.facebook ? `https://facebook.com/${formData.facebook}` : undefined,
-        tiktok: formData.tiktok ? `https://tiktok.com/@${formData.tiktok.replace('@', '')}` : undefined
-      },
-      country: formData.country,
-      countryCode: formData.countryCode,
-      region: formData.region,
-      city: formData.city,
-      town: formData.town,
-      district: formData.district,
-      address: formData.fullAddress,
-      description: formData.description,
-      category: formData.category,
-      // MANDATORY RULE: Never automatically approve a seller!
-      status: 'APPLICATION_RECEIVED',
-      rating: 5.0,
-      reviewCount: 0,
-      isOpen: false, // will open upon approval
-      isPublished: false,
-      openingHours: formData.openingHours,
-      deliveryFee: Number(formData.deliveryFee),
-      deliveryRadius: Number(formData.deliveryRadius),
-      minOrder: Number(formData.minOrder),
-      hasDelivery: formData.hasDelivery,
-      hasPickup: formData.hasPickup,
-      pickupInstructions: formData.pickupInstructions,
-      pickupEstimatedPrepTime: Number(formData.pickupEstimatedPrepTime),
-      verificationDocuments: verificationDocs,
-      paymentSettings: {
-        currency: formData.countryCode === 'ZA' ? 'ZAR' : formData.countryCode === 'ET' ? 'ETB' : 'USD',
-        acceptedMethods: [
-          {
-            id: `sp-${Date.now()}-1`,
-            name: formData.payoutBankName,
-            type: 'BANK_TRANSFER',
-            isEnabled: true,
-            requiresProof: true,
-            accountNumber: formData.payoutAccountNumber,
-            accountHolder: formData.payoutAccountHolder || formData.storeName
-          },
-          {
-            id: `sp-${Date.now()}-2`,
-            name: 'Debit / Credit Card (EABAY Escrow)',
-            type: 'CARD',
-            isEnabled: true,
-            requiresProof: false
-          },
-          {
-            id: `sp-${Date.now()}-3`,
-            name: 'Cash on Delivery',
-            type: 'CASH',
-            isEnabled: true,
-            requiresProof: false
-          }
-        ]
-      },
-      createdAt: Date.now()
-    };
-
-    addShop(newShop);
-
-    addAuditLog({
-      action: 'UPDATE_STATUS',
-      entityId: newShopId,
-      entityType: 'SHOP',
-      performedBy: user?.uid || 'NEW_SELLER',
-      performedByName: formData.ownerName,
-      details: `New seller application registered for "${formData.storeName}". Status: APPLICATION_RECEIVED.`
-    });
-
-    if (user) {
-      setUser({
-        ...user,
-        role: user.role === 'ADMIN' ? 'ADMIN' : 'SELLER',
-        businessType: 'SELLER',
-        businessName: formData.storeName,
-        status: 'PENDING'
-      });
+  const handleSubmitApplication = async () => {
+    setUploadError(null);
+    const firebaseUser = auth.currentUser;
+    if (!firebaseUser) {
+      setUploadError('Please sign in or create a Firebase account before submitting your seller application.');
+      return;
     }
 
-    setIsSubmitting(false);
-    setSubmittedShopId(newShopId);
-    setStep(5); // Success step
-    if (onSuccess) onSuccess(newShopId);
+    setIsSubmitting(true);
+
+    try {
+      const newShopId = draftShopId;
+      const verificationDocs: VerificationDocument[] = [
+        {
+          id: `doc-${Date.now()}-1`,
+          type: 'Commercial Trade License',
+          name: formData.tradeLicenseDocName || 'trade_license.pdf',
+          url: formData.tradeLicenseDocUrl || undefined,
+          status: 'PENDING',
+          uploadedAt: Date.now()
+        },
+        {
+          id: `doc-${Date.now()}-2`,
+          type: 'Government Issued Identity Document',
+          name: formData.identityDocName || 'owner_id.pdf',
+          url: formData.identityDocUrl || undefined,
+          status: 'PENDING',
+          uploadedAt: Date.now()
+        },
+        {
+          id: `doc-${Date.now()}-3`,
+          type: 'Tax Identification Certificate',
+          name: formData.taxCertDocName || 'tax_certificate.pdf',
+          url: formData.taxCertDocUrl || undefined,
+          status: 'PENDING',
+          uploadedAt: Date.now()
+        }
+      ];
+
+      const newShop: Shop = {
+        id: newShopId,
+        ownerId: firebaseUser.uid,
+        ownerName: formData.ownerName,
+        name: formData.storeName,
+        logoUrl: formData.logoUrl,
+        coverUrl: formData.coverUrl,
+        email: formData.email,
+        phone: formData.phone,
+        whatsapp: formData.whatsapp || formData.phone,
+        website: formData.website,
+        socialLinks: {
+          instagram: formData.instagram ? `https://instagram.com/${formData.instagram.replace('@', '')}` : undefined,
+          facebook: formData.facebook ? `https://facebook.com/${formData.facebook}` : undefined,
+          tiktok: formData.tiktok ? `https://tiktok.com/@${formData.tiktok.replace('@', '')}` : undefined
+        },
+        country: formData.country,
+        countryCode: formData.countryCode,
+        region: formData.region,
+        city: formData.city,
+        town: formData.town,
+        district: formData.district,
+        address: formData.fullAddress,
+        description: formData.description,
+        category: formData.category,
+        // MANDATORY RULE: Never automatically approve a seller!
+        status: 'APPLICATION_RECEIVED',
+        rating: 5.0,
+        reviewCount: 0,
+        isOpen: false, // will open upon approval
+        isPublished: false,
+        openingHours: formData.openingHours,
+        deliveryFee: Number(formData.deliveryFee),
+        deliveryRadius: Number(formData.deliveryRadius),
+        minOrder: Number(formData.minOrder),
+        hasDelivery: formData.hasDelivery,
+        hasPickup: formData.hasPickup,
+        pickupInstructions: formData.pickupInstructions,
+        pickupEstimatedPrepTime: Number(formData.pickupEstimatedPrepTime),
+        verificationDocuments: verificationDocs,
+        paymentSettings: {
+          currency: formData.countryCode === 'ZA' ? 'ZAR' : formData.countryCode === 'ET' ? 'ETB' : 'USD',
+          acceptedMethods: [
+            {
+              id: `sp-${Date.now()}-1`,
+              name: formData.payoutBankName,
+              type: 'BANK_TRANSFER',
+              isEnabled: true,
+              requiresProof: true,
+              accountNumber: formData.payoutAccountNumber,
+              accountHolder: formData.payoutAccountHolder || formData.storeName
+            },
+            {
+              id: `sp-${Date.now()}-2`,
+              name: 'Debit / Credit Card (EABAY Escrow)',
+              type: 'CARD',
+              isEnabled: true,
+              requiresProof: false
+            },
+            {
+              id: `sp-${Date.now()}-3`,
+              name: 'Cash on Delivery',
+              type: 'CASH',
+              isEnabled: true,
+              requiresProof: false
+            }
+          ]
+        },
+        createdAt: Date.now()
+      };
+
+      await setDoc(doc(db, 'shops', newShopId), newShop);
+      const updatedProfile = await upsertFirebaseUserProfile(firebaseUser, {
+        role: user?.role === 'admin' ? user.role : 'seller',
+        businessType: 'seller',
+        businessName: formData.storeName,
+        businessId: newShopId,
+        status: 'APPLICATION_RECEIVED',
+      });
+
+      addShop(newShop);
+      addAuditLog({
+        action: 'UPDATE_STATUS',
+        entityId: newShopId,
+        entityType: 'SHOP',
+        performedBy: firebaseUser.uid,
+        performedByName: formData.ownerName,
+        details: `New seller application registered for "${formData.storeName}". Status: APPLICATION_RECEIVED.`
+      });
+
+      setUser(updatedProfile);
+      setSubmittedShopId(newShopId);
+      setStep(5); // Success step
+      if (onSuccess) onSuccess(newShopId);
+    } catch (err: any) {
+      setUploadError(formatFirebaseAuthError(err));
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -320,25 +373,55 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-xs font-bold text-slate-700 mb-1 block">Store Logo Image URL</label>
-                  <input
-                    type="url"
-                    value={formData.logoUrl}
-                    onChange={e => handleChange('logoUrl', e.target.value)}
-                    placeholder="https://images.unsplash.com/..."
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
-                  />
+                  <label className="text-xs font-bold text-slate-700 mb-1 block">Store Logo (Upload or URL)</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={formData.logoUrl}
+                      onChange={e => handleChange('logoUrl', e.target.value)}
+                      placeholder="https://images.unsplash.com/..."
+                      className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                    <label className="cursor-pointer px-3 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0">
+                      {uploadingField === 'logoUrl' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={e => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) handleRealFileUpload(file, 'product-images', '', 'logoUrl');
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-700 mb-1 block">Cover Banner Image URL</label>
-                  <input
-                    type="url"
-                    value={formData.coverUrl}
-                    onChange={e => handleChange('coverUrl', e.target.value)}
-                    placeholder="https://images.unsplash.com/..."
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
-                  />
+                  <label className="text-xs font-bold text-slate-700 mb-1 block">Cover Banner (Upload or URL)</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={formData.coverUrl}
+                      onChange={e => handleChange('coverUrl', e.target.value)}
+                      placeholder="https://images.unsplash.com/..."
+                      className="flex-1 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                    <label className="cursor-pointer px-3 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0">
+                      {uploadingField === 'coverUrl' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={e => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) handleRealFileUpload(file, 'business-banners', '', 'coverUrl');
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
               </div>
             </form>
@@ -596,23 +679,35 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
               </div>
 
               {/* Document upload previews */}
+              <StorageUploadStatus
+                uploading={Boolean(uploadingField)}
+                progress={uploadProgress}
+                label="Encrypting & uploading compliance document..."
+                error={uploadError}
+              />
               <div className="space-y-2.5">
                 <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
                     <FileText className="w-5 h-5 text-emerald-600 shrink-0" />
                     <div>
                       <span className="text-xs font-bold text-slate-900 block">Commercial Trade License / Registration</span>
-                      <span className="text-[11px] text-slate-400 font-mono">{formData.tradeLicenseDocName}</span>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {formData.tradeLicenseDocName}
+                        {formData.tradeLicenseDocUrl ? ' • Uploaded' : ''}
+                      </span>
                     </div>
                   </div>
                   <label className="cursor-pointer px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 hover:bg-slate-50 shadow-sm flex items-center gap-1">
-                    <Upload className="w-3 h-3" />
-                    <span>Upload File</span>
+                    {uploadingField === 'tradeLicenseDocUrl' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    <span>{uploadingField === 'tradeLicenseDocUrl' ? 'Uploading...' : 'Upload File'}</span>
                     <input
                       type="file"
+                      accept=".pdf,image/jpeg,image/png,image/webp"
                       className="hidden"
                       onChange={e => {
-                        if (e.target.files?.[0]) handleChange('tradeLicenseDocName', e.target.files[0].name);
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) handleRealFileUpload(file, 'verification-documents', 'tradeLicenseDocName', 'tradeLicenseDocUrl');
                       }}
                     />
                   </label>
@@ -623,17 +718,23 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
                     <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
                     <div>
                       <span className="text-xs font-bold text-slate-900 block">Owner National ID or Passport</span>
-                      <span className="text-[11px] text-slate-400 font-mono">{formData.identityDocName}</span>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {formData.identityDocName}
+                        {formData.identityDocUrl ? ' • Uploaded' : ''}
+                      </span>
                     </div>
                   </div>
                   <label className="cursor-pointer px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 hover:bg-slate-50 shadow-sm flex items-center gap-1">
-                    <Upload className="w-3 h-3" />
-                    <span>Upload File</span>
+                    {uploadingField === 'identityDocUrl' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    <span>{uploadingField === 'identityDocUrl' ? 'Uploading...' : 'Upload File'}</span>
                     <input
                       type="file"
+                      accept=".pdf,image/jpeg,image/png,image/webp"
                       className="hidden"
                       onChange={e => {
-                        if (e.target.files?.[0]) handleChange('identityDocName', e.target.files[0].name);
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) handleRealFileUpload(file, 'verification-documents', 'identityDocName', 'identityDocUrl');
                       }}
                     />
                   </label>
@@ -644,17 +745,23 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
                     <Building2 className="w-5 h-5 text-emerald-600 shrink-0" />
                     <div>
                       <span className="text-xs font-bold text-slate-900 block">Tax Identification Number (TIN) Certificate</span>
-                      <span className="text-[11px] text-slate-400 font-mono">{formData.taxCertDocName}</span>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {formData.taxCertDocName}
+                        {formData.taxCertDocUrl ? ' • Uploaded' : ''}
+                      </span>
                     </div>
                   </div>
                   <label className="cursor-pointer px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 hover:bg-slate-50 shadow-sm flex items-center gap-1">
-                    <Upload className="w-3 h-3" />
-                    <span>Upload File</span>
+                    {uploadingField === 'taxCertDocUrl' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    <span>{uploadingField === 'taxCertDocUrl' ? 'Uploading...' : 'Upload File'}</span>
                     <input
                       type="file"
+                      accept=".pdf,image/jpeg,image/png,image/webp"
                       className="hidden"
                       onChange={e => {
-                        if (e.target.files?.[0]) handleChange('taxCertDocName', e.target.files[0].name);
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) handleRealFileUpload(file, 'verification-documents', 'taxCertDocName', 'taxCertDocUrl');
                       }}
                     />
                   </label>

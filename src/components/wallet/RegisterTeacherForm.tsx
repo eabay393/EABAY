@@ -8,6 +8,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 interface RegisterTeacherFormProps {
   onSuccess?: (teacherId: string, teacherName: string) => void;
@@ -70,12 +71,7 @@ export const RegisterTeacherForm: React.FC<RegisterTeacherFormProps> = ({
   const [country, setCountry] = useState(currentLocation?.country || 'South Africa');
 
   // File Upload State for Credentials
-  const [selectedFile, setSelectedFile] = useState<{
-    name: string;
-    size: number;
-    type: string;
-    lastModified: number;
-  } | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -119,12 +115,7 @@ export const RegisterTeacherForm: React.FC<RegisterTeacherFormProps> = ({
         setErrorMessage('Credential document size must be under 15MB.');
         return;
       }
-      setSelectedFile({
-        name: file.name,
-        size: file.size,
-        type: file.type || 'application/pdf',
-        lastModified: file.lastModified
-      });
+      setSelectedFile(file);
       setErrorMessage(null);
     }
   };
@@ -134,12 +125,11 @@ export const RegisterTeacherForm: React.FC<RegisterTeacherFormProps> = ({
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
     if (file) {
-      setSelectedFile({
-        name: file.name,
-        size: file.size,
-        type: file.type || 'application/pdf',
-        lastModified: file.lastModified
-      });
+      if (file.size > 15 * 1024 * 1024) {
+        setErrorMessage('Credential document size must be under 15MB.');
+        return;
+      }
+      setSelectedFile(file);
       setErrorMessage(null);
     }
   };
@@ -179,6 +169,31 @@ export const RegisterTeacherForm: React.FC<RegisterTeacherFormProps> = ({
     setIsSubmitting(true);
 
     try {
+      let credentialFileUrl: string | null = null;
+      let credentialFileId: string | null = null;
+      let credentialStorageMode: string | null = null;
+      let uploadedFileSize: number | null = null;
+      let uploadedMimeType: string | null = null;
+
+      if (selectedFile) {
+        const uploadRes = await cloudStorageService.uploadFile(
+          selectedFile,
+          selectedFile.name,
+          'private-documents',
+          auth.currentUser.uid
+        );
+        if (!uploadRes.success || !uploadRes.url) {
+          setErrorMessage(uploadRes.error || 'Failed to upload credential document. Use PDF, PNG, JPG, or WEBP.');
+          setIsSubmitting(false);
+          return;
+        }
+        credentialFileUrl = uploadRes.url;
+        credentialFileId = uploadRes.fileId || null;
+        credentialStorageMode = 'supabase';
+        uploadedFileSize = uploadRes.sizeBytes;
+        uploadedMimeType = uploadRes.mimeType || selectedFile.type || 'application/pdf';
+      }
+
       const teacherPayload = {
         fullName: fullName.trim(),
         title: title.trim() || `Language Instructor (${selectedLanguages[0] || 'African Languages'})`,
@@ -193,11 +208,13 @@ export const RegisterTeacherForm: React.FC<RegisterTeacherFormProps> = ({
         rateZAR: parseFloat(rateZAR) || 320,
         lessonFormat,
         location: `${city.trim()}, ${country.trim()}`,
-        // File credential metadata placeholder
-        credentialFileName: selectedFile?.name || 'verified_degree_placeholder.pdf',
-        credentialFileSize: selectedFile?.size || 428000,
-        credentialFileType: selectedFile?.type || 'application/pdf',
-        credentialFileUploaded: Boolean(selectedFile),
+        credentialFileName: selectedFile?.name || null,
+        credentialFileUrl,
+        credentialFileId,
+        credentialStorageMode,
+        credentialFileSize: uploadedFileSize || selectedFile?.size || null,
+        credentialFileType: uploadedMimeType || selectedFile?.type || null,
+        credentialFileUploaded: Boolean(credentialFileUrl),
         verified: false,
         status: 'PENDING_VERIFICATION',
         userId: auth.currentUser.uid,
@@ -610,21 +627,21 @@ export const RegisterTeacherForm: React.FC<RegisterTeacherFormProps> = ({
         </div>
       </div>
 
-      {/* FILE UPLOAD PLACEHOLDER FOR CREDENTIALS */}
+      {/* FILE UPLOAD FOR CREDENTIALS */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <label className="block text-xs font-black uppercase text-slate-300 flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-            Credentials & Certifications Upload (Placeholder)
+            Credentials & Certifications Upload
           </label>
-          <span className="text-[10px] text-slate-500">PDF, PNG, JPG or DOCX (Max 15MB)</span>
+          <span className="text-[10px] text-slate-500">PDF, PNG, JPG or WEBP (Max 15MB)</span>
         </div>
 
         <input
           type="file"
           ref={fileInputRef}
           onChange={handleFileChange}
-          accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+          accept=".pdf,image/png,image/jpeg,image/webp"
           className="hidden"
         />
 

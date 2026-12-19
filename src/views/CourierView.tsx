@@ -15,6 +15,7 @@ import {
 } from '../lib/courier';
 import { db } from '../lib/firebase';
 import { doc, setDoc, updateDoc, getDoc } from 'firebase/firestore';
+import { confirmUserAction, notifyUser } from '../lib/uiFeedback';
 
 type ActiveViewTab = 'send' | 'track' | 'my-packages' | 'courier-jobs';
 
@@ -77,7 +78,7 @@ export const CourierView: React.FC = () => {
 
   const handlePlaceOrder = async () => {
     if (!user) {
-      alert("Please log in to send a package.");
+      notifyUser('Please sign in to send a package.', 'warning');
       return;
     }
     
@@ -292,7 +293,7 @@ export const CourierView: React.FC = () => {
     let proof: DeliveryProof;
     if (proofType === 'PIN') {
       if (!deliveryOtp.trim()) {
-        alert('Please enter the customer PIN/OTP.');
+        notifyUser('Please enter the customer PIN/OTP.', 'warning');
         return;
       }
       proof = {
@@ -302,7 +303,7 @@ export const CourierView: React.FC = () => {
       };
     } else {
       if (!recipientSignature.trim()) {
-        alert('Please enter the recipient full name/signature confirmation.');
+        notifyUser('Please enter the recipient full name/signature confirmation.', 'warning');
         return;
       }
       proof = {
@@ -327,7 +328,13 @@ export const CourierView: React.FC = () => {
   };
 
   const handleCancelPackage = async (pkg: PackageOrder) => {
-    if (!window.confirm(`Are you sure you want to cancel shipment ${pkg.trackingNumber}?`)) {
+    const confirmed = await confirmUserAction({
+      title: 'Cancel Shipment',
+      message: `Are you sure you want to cancel shipment ${pkg.trackingNumber}?`,
+      confirmLabel: 'Cancel Shipment',
+      destructive: true,
+    });
+    if (!confirmed) {
       return;
     }
     await executePackageTransition(pkg, 'CANCELLED', {

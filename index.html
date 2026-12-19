@@ -4,7 +4,14 @@
     <meta charset="UTF-8" />
     <script>
       // Browser environment polyfills
-      window.process = window.process || { env: { NODE_ENV: 'development' } };
+      window.process = window.process || {
+        env: {
+          NODE_ENV:
+            window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+              ? 'development'
+              : 'production',
+        },
+      };
       // Ensure window.fetch has both getter and setter to prevent "Cannot set property fetch of #<Window> which has only a getter"
       (function() {
         try {

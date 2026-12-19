@@ -1,20 +1,64 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
 
-import firebaseConfig from '../../firebase-applet-config.json';
+import rawFirebaseConfig from '../../firebase-applet-config.json';
+
+const env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
+
+function cleanFirebaseEnvValue(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^[,\s]+|[,\s]+$/g, '')
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
+const configProjectId = cleanFirebaseEnvValue((rawFirebaseConfig as any).projectId);
+const envProjectId = cleanFirebaseEnvValue(env.VITE_FIREBASE_PROJECT_ID);
+const allowEnvOverrides = !configProjectId || !envProjectId || envProjectId === configProjectId;
+
+const envOverrides = allowEnvOverrides
+  ? {
+      ...(cleanFirebaseEnvValue(env.VITE_FIREBASE_API_KEY)
+        ? { apiKey: cleanFirebaseEnvValue(env.VITE_FIREBASE_API_KEY) }
+        : {}),
+      ...(cleanFirebaseEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN)
+        ? { authDomain: cleanFirebaseEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) }
+        : {}),
+      ...(envProjectId ? { projectId: envProjectId } : {}),
+      ...(cleanFirebaseEnvValue(env.VITE_FIREBASE_APP_ID)
+        ? { appId: cleanFirebaseEnvValue(env.VITE_FIREBASE_APP_ID) }
+        : {}),
+      ...(cleanFirebaseEnvValue(env.VITE_FIREBASE_STORAGE_BUCKET)
+        ? { storageBucket: cleanFirebaseEnvValue(env.VITE_FIREBASE_STORAGE_BUCKET) }
+        : {}),
+      ...(cleanFirebaseEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID)
+        ? { messagingSenderId: cleanFirebaseEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID) }
+        : {}),
+      ...(cleanFirebaseEnvValue(env.VITE_FIRESTORE_DATABASE_ID)
+        ? { firestoreDatabaseId: cleanFirebaseEnvValue(env.VITE_FIRESTORE_DATABASE_ID) }
+        : {}),
+    }
+  : {};
+
+const firebaseConfig = {
+  ...rawFirebaseConfig,
+  ...envOverrides,
+};
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-// Use the specific custom database ID provisioned in firebase-applet-config.json
-const db = (firebaseConfig as any).firestoreDatabaseId
-  ? getFirestore(app, (firebaseConfig as any).firestoreDatabaseId)
+// Use the custom database ID provisioned in config/env when present
+const rawDbId = String((firebaseConfig as any).firestoreDatabaseId || '').trim();
+const db = rawDbId && rawDbId !== '(default)'
+  ? getFirestore(app, rawDbId)
   : getFirestore(app);
-const storage = getStorage(app);
 
-export { app, auth, db, storage };
+export const firebaseProjectId: string = String((firebaseConfig as any).projectId || '').trim();
+
+export { app, auth, db };
 
 import { doc, getDocFromServer, setDoc, deleteDoc } from 'firebase/firestore';
 

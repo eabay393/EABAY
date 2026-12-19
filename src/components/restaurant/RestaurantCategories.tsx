@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Tags, Edit2, Trash2, ArrowUp, ArrowDown, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { MenuCategory, MenuItem, Restaurant } from '../../types';
+import { confirmUserAction, notifyUser } from '../../lib/uiFeedback';
 
 interface Props {
   restaurant: Restaurant;
@@ -177,16 +178,22 @@ export const RestaurantCategories: React.FC<Props> = ({
                   </button>
 
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       if (count > 0) {
-                        alert(`Cannot delete "${cat.name}" because it still has ${count} dishes. Please reassign or delete dishes first.`);
+                        notifyUser(`Cannot delete "${cat.name}" because it still has ${count} dishes. Please reassign or delete dishes first.`, 'warning');
                         return;
                       }
-                      if (window.confirm(`Delete category "${cat.name}"?`)) {
+                      const confirmed = await confirmUserAction({
+                        title: 'Delete Category',
+                        message: `Delete category "${cat.name}"?`,
+                        confirmLabel: 'Delete',
+                        destructive: true,
+                      });
+                      if (confirmed) {
                         onDeleteCategory(cat.id);
                       }
                     }}
-                    className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors"
+                    className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

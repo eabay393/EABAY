@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { Save, Store, MapPin, Phone, Truck, Clock, ShieldCheck, Check, DollarSign } from 'lucide-react';
+import { Save, Store, MapPin, Phone, Truck, Clock, ShieldCheck, Check, DollarSign, Upload } from 'lucide-react';
 import { Shop } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
 
 interface SellerStoreSettingsProps {
   shop: Shop;
@@ -36,6 +38,36 @@ export const SellerStoreSettings: React.FC<SellerStoreSettingsProps> = ({
   const [prepTime, setPrepTime] = useState((shop.pickupEstimatedPrepTime || 15).toString());
 
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [uploadingField, setUploadingField] = useState<'logoUrl' | 'coverUrl' | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+
+  const handleImageUpload = async (field: 'logoUrl' | 'coverUrl', e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingField(field);
+    setUploadProgress(5);
+    setUploadError(null);
+    setUploadSuccess(null);
+    const bucket = field === 'coverUrl' ? 'business-banners' : 'product-images';
+    const prevUrl = field === 'logoUrl' ? logoUrl : coverUrl;
+    const res = await cloudStorageService.replaceFile(prevUrl, file, file.name, bucket, {
+      entityId: shop.id,
+      entityType: `shop_${field}`,
+      onProgress: setUploadProgress,
+    });
+    if (res.success && res.url) {
+      if (field === 'logoUrl') setLogoUrl(res.url);
+      else setCoverUrl(res.url);
+      setUploadSuccess(field === 'logoUrl' ? 'Store logo uploaded.' : 'Store cover banner uploaded.');
+    } else {
+      setUploadError(res.error || 'Image upload failed.');
+    }
+    setUploadingField(null);
+    setUploadProgress(0);
+    e.target.value = '';
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,26 +166,67 @@ export const SellerStoreSettings: React.FC<SellerStoreSettingsProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="text-xs font-bold text-slate-700 mb-1 block">Logo Image URL</label>
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 mb-1 block">Logo Image</label>
+              <div className="flex items-center gap-2">
+                {logoUrl && (
+                  <img src={logoUrl} alt="Store Logo" className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0" />
+                )}
+                <label className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                  <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{uploadingField === 'logoUrl' ? 'Uploading...' : 'Upload Logo'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    disabled={uploadingField !== null}
+                    onChange={e => handleImageUpload('logoUrl', e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
               <input
                 type="url"
                 value={logoUrl}
                 onChange={e => setLogoUrl(e.target.value)}
+                placeholder="Or paste Logo URL..."
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
               />
             </div>
 
-            <div>
-              <label className="text-xs font-bold text-slate-700 mb-1 block">Cover Banner URL</label>
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 mb-1 block">Cover Banner</label>
+              <div className="flex items-center gap-2">
+                {coverUrl && (
+                  <img src={coverUrl} alt="Store Cover" className="w-16 h-10 rounded-xl object-cover border border-slate-200 shrink-0" />
+                )}
+                <label className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                  <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>{uploadingField === 'coverUrl' ? 'Uploading...' : 'Upload Cover'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    disabled={uploadingField !== null}
+                    onChange={e => handleImageUpload('coverUrl', e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
               <input
                 type="url"
                 value={coverUrl}
                 onChange={e => setCoverUrl(e.target.value)}
+                placeholder="Or paste Cover Banner URL..."
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
               />
             </div>
           </div>
+          <StorageUploadStatus
+            uploading={uploadingField !== null}
+            progress={uploadProgress}
+            label={uploadingField === 'coverUrl' ? 'Uploading cover banner...' : 'Uploading store logo...'}
+            error={uploadError}
+            successMessage={uploadSuccess}
+          />
         </div>
 
         {/* Contact & Hours */}

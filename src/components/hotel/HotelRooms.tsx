@@ -15,6 +15,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { Room, RoomType, BedType } from '../../types';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface HotelRoomsProps {
   hotelId: string;
@@ -174,8 +175,14 @@ export const HotelRooms: React.FC<HotelRoomsProps> = ({
     setIsModalOpen(false);
   };
 
-  const handleDelete = (id: string, roomName: string) => {
-    if (window.confirm(`Are you sure you want to delete room "${roomName}"? This cannot be undone.`)) {
+  const handleDelete = async (id: string, roomName: string) => {
+    const confirmed = await confirmUserAction({
+      title: 'Delete Room',
+      message: `Are you sure you want to delete room "${roomName}"? This cannot be undone.`,
+      confirmLabel: 'Delete Room',
+      destructive: true,
+    });
+    if (confirmed) {
       onDeleteRoom(id);
     }
   };

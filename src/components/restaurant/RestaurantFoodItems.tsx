@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import { 
   Plus, Search, Edit2, Trash2, CheckCircle2, XCircle, AlertCircle, 
-  Image as ImageIcon, DollarSign, Clock, Layers, Sparkles, Tag, Eye, EyeOff
+  Image as ImageIcon, DollarSign, Clock, Layers, Sparkles, Tag, Eye, EyeOff, Upload, Loader2
 } from 'lucide-react';
 import { MenuItem, MenuCategory, Restaurant } from '../../types';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface Props {
   restaurant: Restaurant;
@@ -40,6 +43,32 @@ export const RestaurantFoodItems: React.FC<Props> = ({
   const [lowStockThreshold, setLowStockThreshold] = useState('5');
   const [specialInstructionsAllowed, setSpecialInstructionsAllowed] = useState(true);
   const [isFeatured, setIsFeatured] = useState(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [imageUploadProgress, setImageUploadProgress] = useState(0);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const [imageUploadSuccess, setImageUploadSuccess] = useState<string | null>(null);
+
+  const handleDishImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsUploadingImage(true);
+    setImageUploadProgress(0);
+    setImageUploadError(null);
+    setImageUploadSuccess(null);
+    const res = await cloudStorageService.replaceFile(imageUrl, file, file.name, 'restaurant-images', {
+      entityId: restaurant.id,
+      entityType: 'restaurant_dish_image',
+      onProgress: setImageUploadProgress,
+    });
+    setIsUploadingImage(false);
+    if (!res.success || !res.url) {
+      setImageUploadError(res.error || 'Image upload failed.');
+      return;
+    }
+    setImageUrl(res.url);
+    setImageUploadSuccess(res.deduplicated ? 'Reused existing dish photo.' : 'Dish image uploaded to Supabase.');
+  };
 
   const filteredItems = menuItems.filter(item => {
     const matchesCategory = selectedCategory === 'ALL' || item.categoryId === selectedCategory || item.category === selectedCategory;
@@ -286,12 +315,18 @@ export const RestaurantFoodItems: React.FC<Props> = ({
                     <Edit2 className="w-3.5 h-3.5" /> Edit
                   </button>
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Delete ${item.name}?`)) {
+                    onClick={async () => {
+                      const confirmed = await confirmUserAction({
+                        title: 'Delete Dish',
+                        message: `Delete "${item.name}" from your menu?`,
+                        confirmLabel: 'Delete',
+                        destructive: true,
+                      });
+                      if (confirmed) {
                         onDeleteMenuItem(item.id);
                       }
                     }}
-                    className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors"
+                    className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -394,14 +429,36 @@ export const RestaurantFoodItems: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-black text-slate-700 mb-1">Dish Image URL</label>
-                <input
-                  type="url"
-                  value={imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
-                />
+                <label className="block text-xs font-black text-slate-700 mb-1">Dish Image (Upload or URL)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={imageUrl}
+                    onChange={(e) => setImageUrl(e.target.value)}
+                    placeholder="https://... or upload image"
+                    className="flex-1 p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <label className="cursor-pointer px-3.5 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0">
+                    {isUploadingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                    <span>{isUploadingImage ? 'Uploading...' : 'Upload'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={handleDishImageUpload}
+                      className="hidden"
+                      disabled={isUploadingImage}
+                    />
+                  </label>
+                </div>
+                <div className="mt-2">
+                  <StorageUploadStatus
+                    uploading={isUploadingImage}
+                    progress={imageUploadProgress}
+                    label="Compressing & uploading dish photo..."
+                    error={imageUploadError}
+                    successMessage={imageUploadSuccess}
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

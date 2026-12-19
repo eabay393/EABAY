@@ -11,6 +11,7 @@ import { RealTimeOrderTracker } from '../components/tracking/RealTimeOrderTracke
 import { LiveEtaTrackingDashboard } from '../components/tracking/LiveEtaTrackingDashboard';
 import { OrderHelpModal } from '../components/support/OrderHelpModal';
 import { whatsAppBusinessService } from '../lib/whatsapp/whatsappService';
+import { ProtectedFilePreview } from '../components/common/ProtectedFilePreview';
 
 const STATUS_STEPS = [
   { id: 'NEW', label: 'Order Placed', icon: Clock, desc: 'Waiting for store confirmation' },
@@ -22,13 +23,15 @@ const STATUS_STEPS = [
 ];
 
 export const OrderFlowView: React.FC = () => {
-  const { selectedOrderId, orders, restaurants = [], setActiveTab, currentLocation, updateOrderStatus, setSelectedOrderId } = useAppStore();
+  const { selectedOrderId, orders, restaurants = [], shops = [], setActiveTab, currentLocation, updateOrderStatus, setSelectedOrderId } = useAppStore();
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [activeViewMode, setActiveViewMode] = useState<'eta_dashboard' | 'items' | 'timeline'>('eta_dashboard');
   
   const order = orders.find(o => o.id === selectedOrderId);
   const restaurant = restaurants.find(r => r.id === order?.restaurantId);
+  const shop = shops.find(s => s.id === order?.shopId);
+  const merchant = restaurant || shop;
   const orderStatusIndex = order ? STATUS_STEPS.findIndex(s => s.id === order.status) : 0;
   
   if (!selectedOrderId || !order) {
@@ -248,49 +251,65 @@ export const OrderFlowView: React.FC = () => {
           </div>
         )}
 
-        {/* Payment Proof Section (If pending and not cash, or submitted) */}
-        {(order.paymentStatus === 'PAYMENT_SUBMITTED' || order.paymentMethod === 'bank_transfer' || order.paymentMethod === 'fnb' || order.paymentMethod === 'cbe_birr' || order.paymentMethod === 'telebirr') && (
+        {/* Payment Proof Section (Direct transfer to individual store/restaurant) */}
+        {(order.paymentStatus === 'PAYMENT_SUBMITTED' ||
+          [
+            'bank_transfer',
+            'fnb',
+            'cbe_birr',
+            'telebirr',
+            'mpesa',
+            'mtn_momo',
+            'wave',
+            'orange_money',
+            'kazang',
+            'flash',
+            'shop_to_shop',
+            '1voucher',
+            'direct_transfer',
+            'DIRECT_TRANSFER',
+          ].includes(order.paymentMethod || '')) && (
           <div className="bg-gradient-to-br from-emerald-50 via-teal-50 to-blue-50 rounded-3xl border border-emerald-200/80 p-6 shadow-sm space-y-4">
              <div className="flex items-start gap-4">
                <div className="w-12 h-12 bg-emerald-600 text-white rounded-2xl flex items-center justify-center shrink-0 shadow-md shadow-emerald-600/20">
                  <ShieldCheck className="w-6 h-6" />
                </div>
                <div className="flex-1">
-                 <div className="flex items-center gap-2">
+                 <div className="flex items-center gap-2 flex-wrap">
                    <h3 className="font-black text-slate-900 text-lg">Send Payment Proof to {storeTitle}</h3>
                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-800">
-                     WhatsApp Verified
+                     Direct Merchant Transfer
                    </span>
                  </div>
                  <p className="text-xs sm:text-sm font-medium text-slate-600 mt-1">
-                   Attach your bank deposit slip, mobile money screenshot, or transaction reference via WhatsApp to start order preparation.
+                   Transfer directly to {storeTitle}&apos;s account below and send your deposit slip, mobile money screenshot, or transaction reference via WhatsApp so they can start preparing your order.
                  </p>
                </div>
              </div>
 
-             {/* Restaurant Registered Bank & Payout Details */}
-             {restaurant?.paymentSettings?.bankTransferDetails && (
+             {/* Merchant Registered Bank & Payout Details */}
+             {merchant?.paymentSettings?.bankTransferDetails?.accountNumber && (
                <div className="bg-white/90 p-4 rounded-2xl border border-emerald-100 shadow-2xs space-y-2 text-xs">
                  <span className="font-black text-slate-900 uppercase tracking-wider text-[11px] block text-emerald-800">
-                   {storeTitle} Registered Bank Payout Account
+                   {storeTitle} Registered Bank / Payout Account
                  </span>
                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
                    <div>
                      <span className="text-slate-400 font-bold block text-[10px]">BANK / INSTITUTION:</span>
-                     <strong className="text-slate-900 font-black">{restaurant.paymentSettings.bankTransferDetails.bankName || 'Direct Bank'}</strong>
+                     <strong className="text-slate-900 font-black">{merchant.paymentSettings.bankTransferDetails.bankName || 'Direct Bank / Mobile Money'}</strong>
                    </div>
                    <div>
                      <span className="text-slate-400 font-bold block text-[10px]">ACCOUNT / TILL NUMBER:</span>
-                     <strong className="text-emerald-700 font-mono font-black text-sm">{restaurant.paymentSettings.bankTransferDetails.accountNumber}</strong>
+                     <strong className="text-emerald-700 font-mono font-black text-sm">{merchant.paymentSettings.bankTransferDetails.accountNumber}</strong>
                    </div>
                    <div>
                      <span className="text-slate-400 font-bold block text-[10px]">ACCOUNT HOLDER:</span>
-                     <strong className="text-slate-900 font-black">{restaurant.paymentSettings.bankTransferDetails.accountName || storeTitle}</strong>
+                     <strong className="text-slate-900 font-black">{merchant.paymentSettings.bankTransferDetails.accountName || storeTitle}</strong>
                    </div>
-                   {restaurant.paymentSettings.bankTransferDetails.branch && (
+                   {merchant.paymentSettings.bankTransferDetails.branch && (
                      <div>
                        <span className="text-slate-400 font-bold block text-[10px]">BRANCH CODE:</span>
-                       <strong className="text-slate-900 font-black">{restaurant.paymentSettings.bankTransferDetails.branch}</strong>
+                       <strong className="text-slate-900 font-black">{merchant.paymentSettings.bankTransferDetails.branch}</strong>
                      </div>
                    )}
                  </div>
@@ -309,20 +328,30 @@ export const OrderFlowView: React.FC = () => {
                </div>
              )}
 
+             {order.paymentProofUrl && (
+               <ProtectedFilePreview
+                 fileUrl={order.paymentProofUrl}
+                 filename={`Payment-Proof-${order.orderNumber}`}
+                 label="Uploaded Payment Proof"
+                 compact
+               />
+             )}
+
              <button 
                onClick={() => {
                  const targetPhone = (
-                   restaurant?.paymentSettings?.whatsapp || 
-                   restaurant?.customerSupportWhatsapp || 
-                   restaurant?.orderWhatsapp || 
-                   restaurant?.whatsapp || 
+                   merchant?.paymentSettings?.whatsapp || 
+                   (merchant as any)?.customerSupportWhatsapp || 
+                   (merchant as any)?.orderWhatsapp || 
+                   merchant?.whatsapp || 
+                   merchant?.phone ||
                    '27732154120'
                  ).replace(/[^0-9]/g, '');
 
                  const message = `Hello ${storeTitle}! 🧾\n` +
                    `I have placed order *#${order.orderNumber}* on EABAY.\n` +
                    `💰 *Total:* ${currencySymbol}${order.totalAmount.toFixed(2)}\n` +
-                   `🔢 *Payment Reference:* ${order.paymentReference || 'Bank Transfer'}\n` +
+                   `🔢 *Payment Reference:* ${order.paymentReference || 'Direct Transfer'}\n` +
                    `👤 *Customer:* ${order.customerName}\n\n` +
                    `Here is my proof of payment / deposit slip attached. Please confirm and prepare my order!`;
 
@@ -375,18 +404,18 @@ export const OrderFlowView: React.FC = () => {
         {/* Support & Merchant Actions */}
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {restaurant?.phone ? (
+            {merchant?.phone ? (
               <a 
-                href={`tel:${restaurant.phone}`}
+                href={`tel:${merchant.phone}`}
                 className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm font-black text-xs text-slate-800 hover:bg-slate-50 transition-colors flex items-center justify-center gap-2"
               >
                 <Phone className="w-4 h-4 text-emerald-600" /> Call {storeTitle}
               </a>
             ) : null}
 
-            {(restaurant?.orderWhatsapp || restaurant?.whatsapp) ? (
+            {((merchant as any)?.orderWhatsapp || merchant?.whatsapp) ? (
               <a 
-                href={`https://wa.me/${(restaurant.orderWhatsapp || restaurant.whatsapp)?.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hi ${storeTitle}, I have an inquiry about my EABAY order #${order.orderNumber}`)}`}
+                href={`https://wa.me/${((merchant as any)?.orderWhatsapp || merchant?.whatsapp)?.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hi ${storeTitle}, I have an inquiry about my EABAY order #${order.orderNumber}`)}`}
                 target="_blank"
                 rel="noreferrer"
                 className="p-4 bg-[#25D366] text-white rounded-2xl font-black text-xs hover:bg-[#1ebd5a] transition-colors flex items-center justify-center gap-2 shadow-sm"

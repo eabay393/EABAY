@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Store, MapPin, Phone, MessageSquare, Globe, Share2, Eye, Save, Check, Camera, Upload, ExternalLink, CreditCard, Image as ImageIcon } from 'lucide-react';
 import { Restaurant } from '../../types';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 interface Props {
   restaurant: Restaurant;
@@ -41,16 +42,26 @@ export const RestaurantProfileManager: React.FC<Props> = ({
   });
 
   const [saved, setSaved] = useState(false);
+  const [uploadingField, setUploadingField] = useState<'logoUrl' | 'coverUrl' | 'businessCardUrl' | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const handleFileUpload = (field: 'logoUrl' | 'coverUrl' | 'businessCardUrl', e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (field: 'logoUrl' | 'coverUrl' | 'businessCardUrl', e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setFormData(prev => ({ ...prev, [field]: reader.result as string }));
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setUploadingField(field);
+    setUploadError(null);
+    const bucket = field === 'coverUrl' ? 'business-banners' : 'restaurant-images';
+    const res = await cloudStorageService.replaceFile(formData[field], file, file.name, bucket, {
+      entityId: restaurant.id,
+      entityType: `restaurant_${field}`,
+    });
+    if (res.success && res.url) {
+      setFormData(prev => ({ ...prev, [field]: res.url }));
+    } else {
+      setUploadError(res.error || 'Failed to upload restaurant image.');
     }
+    setUploadingField(null);
+    e.target.value = '';
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -224,6 +235,12 @@ export const RestaurantProfileManager: React.FC<Props> = ({
             />
           </div>
         </div>
+        {uploadingField && (
+          <p className="text-xs font-bold text-emerald-700">Uploading image to storage...</p>
+        )}
+        {uploadError && (
+          <p className="text-xs font-bold text-rose-600">{uploadError}</p>
+        )}
       </div>
 
       {/* Basic Info */}

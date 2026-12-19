@@ -110,7 +110,21 @@ data class Order(
     val paymentProofNote: String? = null,
     val estimatedTimeMinutes: String = "30-45 mins",
     val deliveryPin: String = "4821",
+    val driverName: String? = null,
+    val driverPhone: String? = null,
+    val driverVehicle: String? = null,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+data class UserSession(
+    val uid: String,
+    val email: String,
+    val displayName: String,
+    val phone: String = "",
+    val role: String = "customer",
+    val idToken: String = "",
+    val refreshToken: String = "",
+    val defaultAddress: String = "120 Oxford Rd, Rosebank, Johannesburg"
 )
 
 data class JobPosting(

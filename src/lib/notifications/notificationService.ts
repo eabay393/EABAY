@@ -21,7 +21,7 @@ import {
   buildMailtoUrl
 } from './providers';
 import { auth, db } from '../firebase';
-import { collection, doc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, query, where, orderBy, limit, writeBatch } from 'firebase/firestore';
 
 export interface CreateNotificationParams {
   userId: string;
@@ -513,14 +513,65 @@ class NotificationService {
   }
 
   /**
-   * Mark all user notifications as read
+   * Fetch bounded page of user notifications from Firestore (avoids full collection reads)
+   */
+  public async loadUserNotifications(userId: string, maxItems = 30): Promise<EabayNotification[]> {
+    if (!db || !auth.currentUser || auth.currentUser.uid !== userId) {
+      return this.getNotifications(userId);
+    }
+    try {
+      const clampedLimit = Math.min(50, Math.max(1, maxItems));
+      const snap = await getDocs(
+        query(
+          collection(db, 'notifications'),
+          where('userId', '==', userId),
+          orderBy('createdAt', 'desc'),
+          limit(clampedLimit)
+        )
+      );
+      const remote = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as EabayNotification));
+      const seen = new Set(remote.map((r) => r.id));
+      const merged = [...remote, ...this.notifications.filter((n) => !seen.has(n.id))];
+      this.notifications = merged;
+      return this.getNotifications(userId);
+    } catch {
+      return this.getNotifications(userId);
+    }
+  }
+
+  /**
+   * Mark all user notifications as read (batched Firestore writes)
    */
   public async markAllAsRead(userId?: string, role?: UserRole): Promise<void> {
     const userNotifs = this.getNotifications(userId, role);
+    const now = Date.now();
+    const toSync: string[] = [];
+    const uid = auth.currentUser?.uid;
+
     userNotifs.forEach(n => {
-      n.read = true;
-      n.updatedAt = Date.now();
+      if (!n.read) {
+        n.read = true;
+        n.updatedAt = now;
+        if (uid && n.userId === uid) {
+          toSync.push(n.id);
+        }
+      }
     });
+
+    if (db && uid && toSync.length > 0) {
+      try {
+        for (let i = 0; i < toSync.length; i += 450) {
+          const chunk = toSync.slice(i, i + 450);
+          const batch = writeBatch(db);
+          chunk.forEach((id) => {
+            batch.update(doc(db, 'notifications', id), { read: true, updatedAt: now });
+          });
+          await batch.commit();
+        }
+      } catch (e) {
+        console.warn('Error batch marking notifications read in Firestore', e);
+      }
+    }
   }
 
   /**

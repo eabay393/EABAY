@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ShieldCheck, CheckCircle2, XCircle, AlertTriangle, Search, FileText, DollarSign, Clock } from 'lucide-react';
+import { ShieldCheck, CheckCircle2, XCircle, AlertTriangle, Search, FileText, DollarSign, Clock, Eye } from 'lucide-react';
 import { Order } from '../../types';
+import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
 
 interface Props {
   orders: Order[];
@@ -15,6 +16,7 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
 }) => {
   const [filter, setFilter] = useState<'PENDING' | 'VERIFIED' | 'REJECTED' | 'ALL'>('PENDING');
   const [rejectModalOrder, setRejectModalOrder] = useState<Order | null>(null);
+  const [proofModalOrder, setProofModalOrder] = useState<Order | null>(null);
   const [rejectReason, setRejectReason] = useState('Payment reference was not found in our bank account');
 
   const verificationOrders = orders.filter(order => {
@@ -116,6 +118,16 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end border-t lg:border-t-0 pt-3 lg:pt-0">
+                  {order.paymentProofUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setProofModalOrder(order)}
+                      className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> View Proof
+                    </button>
+                  )}
+
                   {order.customerPhone && (
                     <a
                       href={`https://wa.me/${order.customerPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${order.customerName}, regarding your payment proof for order #${order.orderNumber}...`)}`}
@@ -191,6 +203,37 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
                 className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-black text-xs transition-colors shadow-lg shadow-rose-600/20"
               >
                 Confirm Rejection
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Proof Inspection Modal */}
+      {proofModalOrder && proofModalOrder.paymentProofUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-black text-lg text-slate-900">Payment Proof • {proofModalOrder.orderNumber}</h3>
+              <button
+                onClick={() => setProofModalOrder(null)}
+                className="px-2 py-1 text-slate-400 hover:text-slate-700 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200">
+              <ProtectedFilePreview
+                fileUrl={proofModalOrder.paymentProofUrl}
+                alt={`Payment Proof for ${proofModalOrder.orderNumber}`}
+                className="max-h-64 mx-auto rounded-xl object-contain"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                onClick={() => setProofModalOrder(null)}
+                className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-black"
+              >
+                Close
               </button>
             </div>
           </div>

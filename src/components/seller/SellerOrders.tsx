@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Order, OrderStatus } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface SellerOrdersProps {
   shopId: string;
@@ -280,12 +281,18 @@ export const SellerOrders: React.FC<SellerOrdersProps> = ({
                   )}
                   {viewingOrder.status !== 'CANCELLED' && viewingOrder.status !== 'DELIVERED' && (
                     <button
-                      onClick={() => {
-                        if (window.confirm("Cancel this order?")) {
+                      onClick={async () => {
+                        const confirmed = await confirmUserAction({
+                          title: 'Cancel Order',
+                          message: 'Are you sure you want to cancel this customer order?',
+                          confirmLabel: 'Cancel Order',
+                          destructive: true,
+                        });
+                        if (confirmed) {
                           handleUpdateStatus(viewingOrder.id, 'CANCELLED');
                         }
                       }}
-                      className="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl text-xs font-bold"
+                      className="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-700 rounded-xl text-xs font-bold cursor-pointer"
                     >
                       Cancel Order
                     </button>

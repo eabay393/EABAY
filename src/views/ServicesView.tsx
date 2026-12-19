@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { Wrench, Search, Star, Sparkles, Scissors, PenTool, Car, CheckCircle2, ArrowRight, MapPin } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { notifyUser } from '../lib/uiFeedback';
 
 export const ServicesView: React.FC = () => {
-  const { currentLocation, user, setActiveTab, countryConfigs, setLocationModalOpen } = useAppStore();
+  const { currentLocation, user, setActiveTab, countryConfigs, setLocationModalOpen, setAuthModalOpen } = useAppStore();
   const [selectedPro, setSelectedPro] = useState<any>(null);
   const [isBooking, setIsBooking] = useState(false);
   const [hasBooked, setHasBooked] = useState(false);
@@ -42,7 +43,8 @@ export const ServicesView: React.FC = () => {
 
   const handleBook = () => {
     if (!user) {
-      alert("Please log in to book a service.");
+      notifyUser('Please sign in to book a service.', 'warning');
+      setAuthModalOpen(true);
       return;
     }
     

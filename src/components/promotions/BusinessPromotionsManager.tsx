@@ -23,6 +23,7 @@ import {
 import { promotionService } from '../../lib/promotions/promotionService';
 import { reviewService } from '../../lib/reviews/reviewService';
 import { useAppStore } from '../../store/useAppStore';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface BusinessPromotionsManagerProps {
   businessType: PromotionBusinessType;
@@ -113,8 +114,14 @@ export const BusinessPromotionsManager: React.FC<BusinessPromotionsManagerProps>
     setRefreshTrigger(prev => prev + 1);
   };
 
-  const handleDelete = (promoId: string) => {
-    if (confirm('Are you sure you want to remove this promotion?')) {
+  const handleDelete = async (promoId: string) => {
+    const confirmed = await confirmUserAction({
+      title: 'Remove Promotion',
+      message: 'Are you sure you want to remove this promotion?',
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    if (confirmed) {
       promotionService.deletePromotion(promoId);
       setRefreshTrigger(prev => prev + 1);
     }

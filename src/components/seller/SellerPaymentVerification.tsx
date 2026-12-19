@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Order } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
 
 interface SellerPaymentVerificationProps {
   shopId: string;
@@ -27,7 +28,10 @@ export const SellerPaymentVerification: React.FC<SellerPaymentVerificationProps>
 
   // Filter orders for this shop that used manual payment transfers
   const relevantOrders = orders.filter(o => {
-    const isThisShop = o.items?.some(i => i.shopId === shopId || i.restaurantId === shopId);
+    const isThisShop =
+      o.shopId === shopId ||
+      o.restaurantId === shopId ||
+      o.items?.some(i => i.shopId === shopId || i.restaurantId === shopId);
     return isThisShop;
   });
 
@@ -179,15 +183,23 @@ export const SellerPaymentVerification: React.FC<SellerPaymentVerificationProps>
                 </span>
               </div>
 
-              {/* Simulated Slip Preview */}
+              {/* Uploaded Slip Preview */}
               <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 text-center space-y-3">
-                <FileText className="w-12 h-12 text-slate-400 mx-auto" />
+                {selectedProofOrder.paymentProofUrl ? (
+                  <ProtectedFilePreview
+                    fileUrl={selectedProofOrder.paymentProofUrl}
+                    alt="Customer Payment Slip"
+                    className="max-h-56 mx-auto rounded-xl object-contain"
+                  />
+                ) : (
+                  <FileText className="w-12 h-12 text-slate-400 mx-auto" />
+                )}
                 <div>
                   <h4 className="font-black text-sm text-slate-900">
                     {selectedProofOrder.paymentMethod?.replace(/_/g, ' ') || 'Bank Transfer'} Receipt
                   </h4>
                   <p className="text-xs text-slate-500 font-mono mt-1">
-                    TXN-REF: 99482710492837
+                    TXN-REF: {selectedProofOrder.paymentReference || 'Reference Not Provided'}
                   </p>
                 </div>
 

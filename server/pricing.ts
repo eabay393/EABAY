@@ -643,6 +643,7 @@ const CARD_PRINT_PRICE_USD: Record<number, number> = {
   500: 275,
 };
 const USD_TO_ZAR_RATE = 18.25;
+const USD_TO_ETB_RATE = 128.5;
 
 export function calculateServerCardOrderTotals(rawOrder: Record<string, any>): {
   ok: true;
@@ -651,7 +652,7 @@ export function calculateServerCardOrderTotals(rawOrder: Record<string, any>): {
   platformFee: number;
   discount: number;
   totalAmount: number;
-  currency: 'USD' | 'ZAR';
+  currency: 'USD' | 'ZAR' | 'ETB';
 } | {
   ok: false;
   errorCode: string;
@@ -662,7 +663,9 @@ export function calculateServerCardOrderTotals(rawOrder: Record<string, any>): {
     return { ok: false, errorCode: 'INVALID_CARD_ORDER', error: 'Invalid cardType on stored card order.' };
   }
 
-  const currency: 'USD' | 'ZAR' = String(rawOrder.currency || 'ZAR').trim().toUpperCase() === 'USD' ? 'USD' : 'ZAR';
+  const rawCurrency = String(rawOrder.currency || 'ZAR').trim().toUpperCase();
+  const currency: 'USD' | 'ZAR' | 'ETB' =
+    rawCurrency === 'USD' ? 'USD' : rawCurrency === 'ETB' ? 'ETB' : 'ZAR';
   const needLogo = Boolean(rawOrder.needLogoAssistance);
 
   let baseUSD = 0;
@@ -702,21 +705,22 @@ export function calculateServerCardOrderTotals(rawOrder: Record<string, any>): {
     };
   }
 
-  const baseZAR = Math.round(baseUSD * USD_TO_ZAR_RATE);
-  const finishZAR = Math.round(finishUSD * USD_TO_ZAR_RATE);
-  const logoZAR = Math.round(logoUSD * USD_TO_ZAR_RATE);
-  const shippingZAR = shippingUSD > 0 ? Math.round(shippingUSD * USD_TO_ZAR_RATE) : 0;
-  const subtotalZAR = baseZAR + finishZAR + logoZAR;
-  const totalZAR = subtotalZAR + shippingZAR;
+  const fxRate = currency === 'ETB' ? USD_TO_ETB_RATE : USD_TO_ZAR_RATE;
+  const baseLocal = Math.round(baseUSD * fxRate);
+  const finishLocal = Math.round(finishUSD * fxRate);
+  const logoLocal = Math.round(logoUSD * fxRate);
+  const shippingLocal = shippingUSD > 0 ? Math.round(shippingUSD * fxRate) : 0;
+  const subtotalLocal = baseLocal + finishLocal + logoLocal;
+  const totalLocal = subtotalLocal + shippingLocal;
 
   return {
     ok: true,
-    subtotal: subtotalZAR,
-    deliveryFee: shippingZAR,
+    subtotal: subtotalLocal,
+    deliveryFee: shippingLocal,
     platformFee: 0,
     discount: 0,
-    totalAmount: totalZAR,
-    currency: 'ZAR',
+    totalAmount: totalLocal,
+    currency,
   };
 }
 

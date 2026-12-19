@@ -111,6 +111,7 @@ export interface UserProfile {
   status?: string;
   businessType?: string;
   businessName?: string;
+  businessId?: string;
   preferredLanguage?: string;
   profileCompleted?: boolean;
   createdAt: number;

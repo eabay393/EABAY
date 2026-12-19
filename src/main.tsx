@@ -19,18 +19,16 @@ if (typeof window !== 'undefined') {
   };
 }
 
-// Iframe sandbox safety guards for window.alert and window.confirm
+// Forward any legacy window.alert calls to in-app toast notifications without blocking iframe execution;
+// never auto-confirm destructive window.confirm prompts.
 if (typeof window !== 'undefined') {
   try {
-    const originalAlert = window.alert;
-    window.alert = (message?: any) => {
-      console.info('[Notice]:', message);
-    };
-    window.confirm = (message?: any) => {
-      console.info('[Confirm]:', message);
-      return true;
-    };
-  } catch (e) {
+    import('./lib/uiFeedback').then(({ notifyUser }) => {
+      window.alert = (message?: any) => {
+        notifyUser(String(message ?? ''), 'info');
+      };
+    }).catch(() => {});
+  } catch {
     // ignore
   }
 }

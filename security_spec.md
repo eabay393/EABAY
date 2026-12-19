@@ -10,6 +10,10 @@
    - Non-admin clients cannot escalate `users/{uid}` to admin roles (`role`, `isAdmin`, `adminRole`, `verifiedAdmin`) and cannot write `/admins/{uid}`, `/payment_order_locks/{orderId}`, `/payment_webhooks/{eventId}`, `/ledgerEntries`, `/settlements`, `/sellerSettlements`, or `/payments`.
    - Non-admin clients cannot alter order financial breakdown (`items`, `subtotal`, `deliveryFee`, `platformFee`, `discount`, `totalAmount`, `currency`, `price`) on existing `orders` or `packages`, and cannot set `paymentStatus` to settled/verified/refunded states (`PAID`, `VERIFIED`, `PAYMENT_VERIFIED`, `REFUNDED`).
    - Suspended or rejected businesses cannot reinstate themselves to `APPROVED` without `isVerifiedAdmin()`.
+4. **PII Isolation & Private Data Containment**:
+   - All personal records (`/users/{userId}`, `/users/{userId}/private/{docId}`, `/notificationPreferences/{userId}`, `/notifications/{id}`, `/orders/{id}`, `/packages/{id}`, `/user_fcm_tokens/{id}`, `/favorites/{id}`, `/card_orders/{id}`, `/storage_files/{id}`) are strictly restricted on reads and writes to the authenticated owner (`request.auth.uid`), assigned counterparty (e.g. `riderId` or merchant owner on orders), or verified admin. Non-owners receive `PERMISSION_DENIED`.
+5. **Batch Atomicity & Resource Size Guarding**:
+   - Atomic `writeBatch` creation of parent business documents (`restaurants`, `shops`) and starter child items (`menuItems`, `products`) is validated via `existsAfter`/`getAfter`, while string/list payload fields enforce strict `.size()` limits to prevent Denial-of-Wallet storage abuse.
 
 ## 2. Adversarial "Dirty Dozen" Ownership & Tampering Payloads
 1. **Product Takeover via `ownerId` Spoof**: Attacker updates `products/prod-victim-1` submitting `{ ownerId: attackerUid, price: 0.01 }` -> **DENIED** (`resource.data` belongs to victim's shop; `ownerId`/`shopId` immutable).

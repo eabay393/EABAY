@@ -12,7 +12,7 @@ import { notificationService } from '../../lib/notifications/notificationService
 import { useAppStore } from '../../store/useAppStore';
 import { getAuthHeaders } from '../../lib/authHeaders';
 
-export type SupportedCurrency = 'USD' | 'ZAR';
+export type SupportedCurrency = 'USD' | 'ZAR' | 'ETB';
 
 export interface CardCheckoutData {
   category: string;
@@ -43,9 +43,10 @@ interface DigitalCardCheckoutModalProps {
   onSuccess?: (orderId: string, trackingCode: string) => void;
 }
 
-type PaymentMethodType = 'CARD' | 'WALLET' | 'EFT' | 'MOBILE_MONEY' | 'COD';
+type PaymentMethodType = 'DIRECT_TRANSFER' | 'COD' | 'WALLET' | 'CARD' | 'EFT' | 'MOBILE_MONEY';
 
 const EXCHANGE_RATE_USD_TO_ZAR = 18.25;
+const EXCHANGE_RATE_USD_TO_ETB = 128.5;
 
 export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> = ({
   isOpen,
@@ -72,7 +73,9 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
     Record<string, { configured: boolean; integrationSupported: boolean; statusDisplay?: string }>
   >({});
   const [gatewaysLoaded, setGatewaysLoaded] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('COD');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('DIRECT_TRANSFER');
+  const [directTransferChannel, setDirectTransferChannel] = useState<'BANK_TRANSFER' | 'MOBILE_MONEY'>('BANK_TRANSFER');
+  const [directTransferRef, setDirectTransferRef] = useState('');
   
   // Card Inputs
   const [cardNumber, setCardNumber] = useState('');
@@ -127,6 +130,7 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
   const wallet = useMemo(() => walletService.getWallet(user?.uid || 'current-user'), [user]);
   const walletBalanceUSD = wallet.balance;
   const walletBalanceZAR = walletBalanceUSD * EXCHANGE_RATE_USD_TO_ZAR;
+  const walletBalanceETB = walletBalanceUSD * EXCHANGE_RATE_USD_TO_ETB;
 
   // Pricing calculations
   const pricing = useMemo(() => {
@@ -173,6 +177,14 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
     const subtotalZAR = baseZAR + finishZAR + logoZAR;
     const totalZAR = subtotalZAR + shippingZAR;
 
+    // Convert to ETB
+    const baseETB = Math.round(baseUSD * EXCHANGE_RATE_USD_TO_ETB);
+    const finishETB = Math.round(finishUSD * EXCHANGE_RATE_USD_TO_ETB);
+    const logoETB = Math.round(logoUSD * EXCHANGE_RATE_USD_TO_ETB);
+    const shippingETB = shippingUSD > 0 ? Math.round(shippingUSD * EXCHANGE_RATE_USD_TO_ETB) : 0;
+    const subtotalETB = baseETB + finishETB + logoETB;
+    const totalETB = subtotalETB + shippingETB;
+
     return {
       USD: {
         base: baseUSD,
@@ -191,6 +203,15 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
         subtotal: subtotalZAR,
         total: totalZAR,
         symbol: 'R'
+      },
+      ETB: {
+        base: baseETB,
+        finish: finishETB,
+        logo: logoETB,
+        shipping: shippingETB,
+        subtotal: subtotalETB,
+        total: totalETB,
+        symbol: 'Br'
       }
     };
   }, [cardData]);
@@ -198,37 +219,37 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
   const activePricing = pricing[currency];
   const isFreeOrder = activePricing.total === 0;
 
+  // Derive live online gateway availability from /api/payments/methods
   const onlineAvailability = useMemo(() => {
-    const isOnlineReady = (id: string) =>
-      Boolean(serverGateways[id]?.integrationSupported && serverGateways[id]?.configured);
-    const cardAvailable = isOnlineReady('card_online');
-    const payfastAvailable = isOnlineReady('payfast');
-    const ozowAvailable = isOnlineReady('ozow'); // always false unless server-implemented & configured
-    const eftAvailable = payfastAvailable || ozowAvailable;
-    const chapaAvailable = isOnlineReady('chapa');
-    const flutterwaveAvailable = isOnlineReady('flutterwave');
-    const mobileMoneyAvailable = chapaAvailable || flutterwaveAvailable;
+    const chapa = Boolean(serverGateways['chapa']?.configured);
+    const paystack = Boolean(serverGateways['paystack']?.configured);
+    const flutterwave = Boolean(serverGateways['flutterwave']?.configured);
+    const payfast = Boolean(serverGateways['payfast']?.configured);
+    const cardOnline = Boolean(serverGateways['card_online']?.configured);
     return {
-      cardAvailable,
-      eftAvailable,
-      payfastAvailable,
-      ozowAvailable,
-      mobileMoneyAvailable,
-      chapaAvailable,
-      flutterwaveAvailable,
+      cardAvailable: cardOnline || chapa || paystack || flutterwave || payfast,
+      eftAvailable: payfast,
+      payfastAvailable: payfast,
+      ozowAvailable: false,
+      mobileMoneyAvailable: chapa || flutterwave,
+      chapaAvailable: chapa,
+      flutterwaveAvailable: flutterwave,
     };
   }, [serverGateways]);
 
   useEffect(() => {
     if (!gatewaysLoaded) return;
-    if (paymentMethod === 'CARD' && !onlineAvailability.cardAvailable) {
-      setPaymentMethod('COD');
-    } else if (paymentMethod === 'EFT' && !onlineAvailability.eftAvailable) {
-      setPaymentMethod('COD');
-    } else if (paymentMethod === 'MOBILE_MONEY' && !onlineAvailability.mobileMoneyAvailable) {
-      setPaymentMethod('COD');
+    if (onlineAvailability.chapaAvailable && !onlineAvailability.flutterwaveAvailable && mobileMoneyNetwork !== 'TELEBIRR') {
+      setMobileMoneyNetwork('TELEBIRR');
     }
-  }, [gatewaysLoaded, paymentMethod, onlineAvailability]);
+    if (paymentMethod === 'CARD' && !onlineAvailability.cardAvailable) {
+      setPaymentMethod('DIRECT_TRANSFER');
+    } else if (paymentMethod === 'EFT' && !onlineAvailability.eftAvailable) {
+      setPaymentMethod('DIRECT_TRANSFER');
+    } else if (paymentMethod === 'MOBILE_MONEY' && !onlineAvailability.mobileMoneyAvailable) {
+      setPaymentMethod('DIRECT_TRANSFER');
+    }
+  }, [gatewaysLoaded, paymentMethod, onlineAvailability, mobileMoneyNetwork]);
 
   if (!isOpen) return null;
 
@@ -296,7 +317,8 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
         return;
       }
       authoritativeTotal = Number(orderData.totalAmount ?? authoritativeTotal);
-      authoritativeCurrency = orderData.currency === 'USD' ? 'USD' : 'ZAR';
+      authoritativeCurrency =
+        orderData.currency === 'USD' ? 'USD' : orderData.currency === 'ETB' ? 'ETB' : 'ZAR';
     } catch {
       setCheckoutStep('REVIEW_PAY');
       setCheckoutError('Unable to reach order verification server. Card order was not placed.');
@@ -307,8 +329,18 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
       paymentStatus = 'FREE_PROMO';
     } else if (paymentMethod === 'COD') {
       paymentStatus = 'PENDING_COD';
+    } else if (paymentMethod === 'DIRECT_TRANSFER') {
+      if (directTransferRef.trim()) {
+        transactionId = directTransferRef.trim();
+      }
+      paymentStatus = 'PAYMENT_SUBMITTED';
     } else if (paymentMethod === 'WALLET') {
-      const availableBalance = authoritativeCurrency === 'ZAR' ? walletBalanceZAR : walletBalanceUSD;
+      const availableBalance =
+        authoritativeCurrency === 'ZAR'
+          ? walletBalanceZAR
+          : authoritativeCurrency === 'ETB'
+          ? walletBalanceETB
+          : walletBalanceUSD;
       if (availableBalance < authoritativeTotal) {
         setCheckoutStep('REVIEW_PAY');
         setCheckoutError(
@@ -316,9 +348,15 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
         );
         return;
       }
+      const usdCharge =
+        authoritativeCurrency === 'USD'
+          ? authoritativeTotal
+          : authoritativeCurrency === 'ETB'
+          ? authoritativeTotal / EXCHANGE_RATE_USD_TO_ETB
+          : authoritativeTotal / EXCHANGE_RATE_USD_TO_ZAR;
       walletService.charge({
         userId: authenticatedUid,
-        amount: authoritativeCurrency === 'USD' ? authoritativeTotal : authoritativeTotal / EXCHANGE_RATE_USD_TO_ZAR,
+        amount: usdCharge,
         description: `Card Order #${trackingCode} (${cardData.honoreeName})`,
         orderId: trackingCode
       });
@@ -329,7 +367,9 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
 
       const gatewayId =
         paymentMethod === 'CARD'
-          ? 'card_online'
+          ? currency === 'ETB' && onlineAvailability.chapaAvailable
+            ? 'chapa'
+            : 'card_online'
           : paymentMethod === 'EFT'
           ? bankName === 'OZOW'
             ? 'ozow'
@@ -340,6 +380,8 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
 
       try {
         const headers = await getAuthHeaders();
+        const callbackUrl =
+          typeof window !== 'undefined' ? `${window.location.origin}/checkout/callback` : undefined;
         const initRes = await fetch('/api/payments/initialize', {
           method: 'POST',
           headers,
@@ -350,6 +392,7 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
             customerEmail: customerEmail || auth.currentUser.email,
             customerName,
             customerPhone: customerPhone || customerWhatsapp,
+            callbackUrl,
           })
         });
         const initData = await initRes.json().catch(() => ({}));
@@ -358,14 +401,15 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
           setCheckoutError(
             initData.message ||
               initData.error ||
-              'Online payment gateway is not configured on the server yet. Please contact support or choose another available option.'
+              'Online payment gateway is not configured on the server yet. Please select Direct Transfer or Cash on Delivery.'
           );
           return;
         }
         authoritativeTotal = Number(initData.amount ?? authoritativeTotal);
-        authoritativeCurrency = initData.currency === 'USD' ? 'USD' : 'ZAR';
+        authoritativeCurrency =
+          initData.currency === 'USD' ? 'USD' : initData.currency === 'ETB' ? 'ETB' : 'ZAR';
         transactionId = initData.transactionId || initData.reference || transactionId;
-        authorizationUrl = initData.authorizationUrl;
+        authorizationUrl = initData.authorizationUrl || initData.redirectUrl;
         paymentStatus = 'PAYMENT_REQUIRED';
       } catch {
         setCheckoutStep('REVIEW_PAY');
@@ -375,6 +419,12 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
     }
 
     setProcessingStatusText('Recording verified card order...');
+
+    const resolvedPaymentMethodLabel = isFreeOrder
+      ? 'FREE_PROMO'
+      : paymentMethod === 'DIRECT_TRANSFER'
+      ? (directTransferChannel === 'MOBILE_MONEY' ? 'DIRECT_MOBILE_TRANSFER' : 'DIRECT_BANK_TRANSFER')
+      : paymentMethod;
 
     // Record in Firestore with authenticated owner userId
     try {
@@ -403,7 +453,8 @@ export const DigitalCardCheckoutModal: React.FC<DigitalCardCheckoutModalProps> =
         logoNotes: cardData.logoNotes,
         currency: authoritativeCurrency,
         totalAmount: authoritativeTotal,
-        paymentMethod: isFreeOrder ? 'FREE_PROMO' : paymentMethod,
+        paymentMethod: resolvedPaymentMethodLabel,
+        paymentReference: directTransferRef.trim() || undefined,
         paymentStatus,
         createdAt: serverTimestamp()
       });
@@ -524,6 +575,17 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                 </div>
 
                 <div className="flex items-center bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setCurrency('ETB')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      currency === 'ETB'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    🇪🇹 ETB (Br)
+                  </button>
                   <button
                     type="button"
                     onClick={() => setCurrency('ZAR')}
@@ -709,8 +771,30 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                     </span>
                   </div>
 
+                  {/* Live Gateway Status Notice */}
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-[11px] text-slate-600 font-medium">
+                    {onlineAvailability.chapaAvailable
+                      ? 'Chapa Ethiopia Online Checkout (Telebirr, CBE Birr & Cards), Direct Transfers, and Cash on Delivery are active.'
+                      : onlineAvailability.cardAvailable || onlineAvailability.eftAvailable || onlineAvailability.mobileMoneyAvailable
+                      ? 'Configured online payment gateways, Direct Transfers, and Cash on Delivery are active.'
+                      : 'Direct Bank / Mobile Money transfers & Cash on Delivery are active. Online gateways activate automatically once server credentials are configured.'}
+                  </div>
+
                   {/* Payment Method Tabs */}
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('DIRECT_TRANSFER')}
+                      className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1.5 transition-all cursor-pointer ${
+                        paymentMethod === 'DIRECT_TRANSFER'
+                          ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs'
+                          : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Landmark className="w-4 h-4 text-emerald-600" />
+                      <span className="text-[11px]">Direct Transfer</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('COD')}
@@ -737,63 +821,102 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                       <span className="text-[11px]">EABAY Cash</span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={gatewaysLoaded && !onlineAvailability.cardAvailable}
-                      onClick={() => onlineAvailability.cardAvailable && setPaymentMethod('CARD')}
-                      className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 transition-all ${
-                        gatewaysLoaded && !onlineAvailability.cardAvailable
-                          ? 'border-slate-200 bg-slate-100 text-slate-400 opacity-60 cursor-not-allowed'
-                          : paymentMethod === 'CARD'
-                          ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs cursor-pointer'
-                          : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100 cursor-pointer'
-                      }`}
-                    >
-                      <CreditCard className="w-4 h-4 text-emerald-600" />
-                      <span className="text-[11px]">Credit / Debit Card</span>
-                      {gatewaysLoaded && !onlineAvailability.cardAvailable && (
-                        <span className="text-[9px] font-bold uppercase text-amber-700">Unavailable</span>
-                      )}
-                    </button>
+                    {onlineAvailability.cardAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('CARD')}
+                        className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                          paymentMethod === 'CARD'
+                            ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs'
+                            : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <CreditCard className="w-4 h-4 text-emerald-600" />
+                        <span className="text-[11px]">Credit / Debit Card</span>
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      disabled={gatewaysLoaded && !onlineAvailability.eftAvailable}
-                      onClick={() => onlineAvailability.eftAvailable && setPaymentMethod('EFT')}
-                      className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 transition-all ${
-                        gatewaysLoaded && !onlineAvailability.eftAvailable
-                          ? 'border-slate-200 bg-slate-100 text-slate-400 opacity-60 cursor-not-allowed'
-                          : paymentMethod === 'EFT'
-                          ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs cursor-pointer'
-                          : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100 cursor-pointer'
-                      }`}
-                    >
-                      <Landmark className="w-4 h-4 text-amber-600" />
-                      <span className="text-[11px]">Instant EFT</span>
-                      {gatewaysLoaded && !onlineAvailability.eftAvailable && (
-                        <span className="text-[9px] font-bold uppercase text-amber-700">Unavailable</span>
-                      )}
-                    </button>
+                    {onlineAvailability.eftAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('EFT')}
+                        className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                          paymentMethod === 'EFT'
+                            ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs'
+                            : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Landmark className="w-4 h-4 text-amber-600" />
+                        <span className="text-[11px]">Instant EFT</span>
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      disabled={gatewaysLoaded && !onlineAvailability.mobileMoneyAvailable}
-                      onClick={() => onlineAvailability.mobileMoneyAvailable && setPaymentMethod('MOBILE_MONEY')}
-                      className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 transition-all ${
-                        gatewaysLoaded && !onlineAvailability.mobileMoneyAvailable
-                          ? 'border-slate-200 bg-slate-100 text-slate-400 opacity-60 cursor-not-allowed'
-                          : paymentMethod === 'MOBILE_MONEY'
-                          ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs cursor-pointer'
-                          : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100 cursor-pointer'
-                      }`}
-                    >
-                      <Smartphone className="w-4 h-4 text-teal-600" />
-                      <span className="text-[11px]">Mobile Money</span>
-                      {gatewaysLoaded && !onlineAvailability.mobileMoneyAvailable && (
-                        <span className="text-[9px] font-bold uppercase text-amber-700">Unavailable</span>
-                      )}
-                    </button>
+                    {onlineAvailability.mobileMoneyAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('MOBILE_MONEY')}
+                        className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 transition-all cursor-pointer ${
+                          paymentMethod === 'MOBILE_MONEY'
+                            ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 font-black shadow-xs'
+                            : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Smartphone className="w-4 h-4 text-teal-600" />
+                        <span className="text-[11px]">Mobile Money</span>
+                      </button>
+                    )}
                   </div>
+
+                  {/* Sub-form: Direct Transfer (Bank / Mobile Money) */}
+                  {paymentMethod === 'DIRECT_TRANSFER' && (
+                    <div className="p-4 bg-emerald-50/60 rounded-2xl border border-emerald-200 text-xs space-y-3 animate-in fade-in">
+                      <div className="flex items-center justify-between">
+                        <p className="font-black text-emerald-950">Direct Transfer to Print Studio</p>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">
+                          WhatsApp Slip Flow
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDirectTransferChannel('BANK_TRANSFER')}
+                          className={`p-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                            directTransferChannel === 'BANK_TRANSFER'
+                              ? 'bg-emerald-600 text-white border-emerald-700'
+                              : 'bg-white border-emerald-200 text-slate-700'
+                          }`}
+                        >
+                          Direct Bank / EFT
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDirectTransferChannel('MOBILE_MONEY')}
+                          className={`p-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                            directTransferChannel === 'MOBILE_MONEY'
+                              ? 'bg-emerald-600 text-white border-emerald-700'
+                              : 'bg-white border-emerald-200 text-slate-700'
+                          }`}
+                        >
+                          Telebirr / M-Pesa / MoMo
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-emerald-900 leading-relaxed">
+                        Send <strong>{activePricing.symbol} {activePricing.total.toLocaleString()} {currency}</strong> directly to the EABAY Print &amp; Design Studio WhatsApp payout line (+27 73 215 4120) and attach your deposit slip right after confirming.
+                      </p>
+                      <div>
+                        <label className="block font-bold text-emerald-950 mb-1">
+                          Transfer Reference / Transaction ID (Optional — or send via WhatsApp next)
+                        </label>
+                        <input
+                          type="text"
+                          value={directTransferRef}
+                          onChange={(e) => setDirectTransferRef(e.target.value)}
+                          placeholder="e.g. EFT-883291 or Telebirr Txn ID"
+                          className="w-full bg-white border border-emerald-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* Sub-form: Cash on Delivery */}
                   {paymentMethod === 'COD' && (
@@ -802,7 +925,6 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                       <p className="text-[11px] text-emerald-800">
                         Your card order is placed immediately with status <strong>PENDING_COD</strong>. Payment of{' '}
                         <strong>{activePricing.symbol} {activePricing.total.toLocaleString()} {currency}</strong> is collected on delivery or pickup.
-                        {gatewaysLoaded && !onlineAvailability.cardAvailable && ' Online card/EFT gateways are currently unavailable until configured on the server.'}
                       </p>
                     </div>
                   )}
@@ -876,8 +998,10 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-indigo-950">EABAY Cash Wallet Balance:</span>
                         <span className="font-black text-indigo-700 text-sm">
-                          {currency === 'ZAR' 
-                            ? `R ${walletBalanceZAR.toFixed(2)}` 
+                          {currency === 'ZAR'
+                            ? `R ${walletBalanceZAR.toFixed(2)}`
+                            : currency === 'ETB'
+                            ? `Br ${walletBalanceETB.toFixed(2)}`
                             : `$ ${walletBalanceUSD.toFixed(2)}`}
                         </span>
                       </div>
@@ -929,18 +1053,21 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                       </label>
                       <div className="grid grid-cols-3 gap-2">
                         {[
-                          { id: 'MTN_MOMO', label: 'MTN MoMo' },
-                          { id: 'VODACOM_MPESA', label: 'Vodacom M-Pesa' },
-                          { id: 'TELEBIRR', label: 'Telebirr' }
+                          { id: 'TELEBIRR', label: 'Telebirr / CBE (Chapa)', enabled: onlineAvailability.chapaAvailable },
+                          { id: 'MTN_MOMO', label: 'MTN MoMo', enabled: onlineAvailability.flutterwaveAvailable },
+                          { id: 'VODACOM_MPESA', label: 'Vodacom M-Pesa', enabled: onlineAvailability.flutterwaveAvailable },
                         ].map((net) => (
                           <button
                             key={net.id}
                             type="button"
-                            onClick={() => setMobileMoneyNetwork(net.id as any)}
-                            className={`p-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
-                              mobileMoneyNetwork === net.id
-                                ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
-                                : 'bg-white border-teal-200 text-slate-700 hover:bg-teal-100/50'
+                            disabled={!net.enabled}
+                            onClick={() => net.enabled && setMobileMoneyNetwork(net.id as any)}
+                            className={`p-2 rounded-xl text-[11px] font-black border transition-all ${
+                              !net.enabled
+                                ? 'bg-slate-100 border-slate-200 text-slate-400 opacity-60 cursor-not-allowed'
+                                : mobileMoneyNetwork === net.id
+                                ? 'bg-teal-600 text-white border-teal-700 shadow-2xs cursor-pointer'
+                                : 'bg-white border-teal-200 text-slate-700 hover:bg-teal-100/50 cursor-pointer'
                             }`}
                           >
                             {net.label}
@@ -948,7 +1075,9 @@ _Please send my high-resolution design preview & PDF proof to this WhatsApp chat
                         ))}
                       </div>
                       <p className="text-[10px] text-teal-800">
-                        You will receive an STK Push PIN prompt on your phone ({customerWhatsapp}) to authorize.
+                        {mobileMoneyNetwork === 'TELEBIRR'
+                          ? 'You will be redirected to Chapa’s official encrypted checkout to pay via Telebirr, CBE Birr, Awash, or card.'
+                          : 'You will be redirected to Flutterwave’s official encrypted checkout to complete your payment.'}
                       </p>
                     </div>
                   )}

@@ -52,23 +52,30 @@ class FCMService {
         return { granted: false, token: null, status: permission };
       }
 
+      const vapidKey =
+        typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_FIREBASE_VAPID_KEY
+          ? String((import.meta as any).env.VITE_FIREBASE_VAPID_KEY).trim()
+          : '';
+
+      if (!vapidKey) {
+        console.info('FCM: VITE_FIREBASE_VAPID_KEY is not configured; Web Push token registration skipped.');
+        return { granted: true, token: null, status: 'granted' };
+      }
+
       const isReady = await this.initialize();
       if (!isReady || !this.messaging) {
-        // Fallback local simulated token for preview sandbox
-        const demoToken = `fcm_token_web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        this.currentToken = demoToken;
-        await this.syncTokenWithBackend(demoToken, userId);
-        return { granted: true, token: demoToken, status: 'granted' };
+        return { granted: true, token: null, status: 'granted' };
       }
 
       const { getToken } = await import('firebase/messaging');
-      // Public VAPID Key for web push
-      const token = await getToken(this.messaging, {
-        vapidKey: 'BEl-fcm-eabay-global-superapp-vapid-key-v1'
-      }).catch((err) => {
-        console.warn('FCM getToken note (using fallback token for sandbox):', err?.message);
-        return `fcm_token_web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const token = await getToken(this.messaging, { vapidKey }).catch((err) => {
+        console.warn('FCM getToken failed:', err?.message);
+        return null;
       });
+
+      if (!token) {
+        return { granted: true, token: null, status: 'granted' };
+      }
 
       this.currentToken = token;
       await this.syncTokenWithBackend(token, userId);
@@ -76,10 +83,7 @@ class FCMService {
       return { granted: true, token, status: 'granted' };
     } catch (error) {
       console.warn('FCM Permission request error:', error);
-      const fallbackToken = `fcm_token_fallback_${Date.now()}`;
-      this.currentToken = fallbackToken;
-      await this.syncTokenWithBackend(fallbackToken, userId);
-      return { granted: true, token: fallbackToken, status: 'granted' };
+      return { granted: false, token: null, status: 'unsupported' };
     }
   }
 

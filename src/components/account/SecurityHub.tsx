@@ -8,6 +8,7 @@ import { useTranslation } from '../../lib/i18n';
 import { auth } from '../../lib/firebase';
 import { sendEmailVerification, sendPasswordResetEmail, updatePassword } from 'firebase/auth';
 import { getAuthHeaders } from '../../lib/authHeaders';
+import { formatFirebaseAuthError } from '../../lib/authHelpers';
 import { PrivacyStoryCenter } from './PrivacyStoryCenter';
 
 interface SessionItem {
@@ -55,6 +56,8 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
   } | null>(null);
   const [isEmailSending, setIsEmailSending] = useState(false);
   const [emailStatus, setEmailStatus] = useState<string | null>(null);
+  const [emailErrorMessage, setEmailErrorMessage] = useState<string | null>(null);
+  const [emailVerifiedState, setEmailVerifiedState] = useState<boolean>(Boolean(auth.currentUser?.emailVerified));
   const [isSmsSending, setIsSmsSending] = useState(false);
   const [phoneOtp, setPhoneOtp] = useState('');
   const [otpAttemptsLeft, setOtpAttemptsLeft] = useState(3);
@@ -158,37 +161,41 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
 
     setIsUpdatingPassword(true);
     try {
-      if (auth.currentUser) {
-        await updatePassword(auth.currentUser, newPassword);
-        setPasswordStatus({ type: 'success', message: 'Password updated securely!' });
-        setCurrentPassword('');
-        setNewPassword('');
-        setConfirmPassword('');
-        addAuditLog({
-          action: 'PASSWORD_CHANGE',
-          entityId: user?.uid || 'current-user',
-          entityType: 'USER',
-          performedBy: user?.uid || 'current-user',
-          performedByName: user?.displayName || 'User',
-          details: 'User successfully updated security password',
-          result: 'SUCCESS'
+      if (!auth.currentUser) {
+        setPasswordStatus({
+          type: 'error',
+          message: 'Active Firebase sign-in required. Please sign in before updating your password.',
         });
-      } else {
-        // Fallback demo message
-        setPasswordStatus({ type: 'success', message: 'Password updated successfully in test mode!' });
+        return;
       }
+
+      await updatePassword(auth.currentUser, newPassword);
+      setPasswordStatus({ type: 'success', message: 'Password updated securely!' });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      addAuditLog({
+        action: 'PASSWORD_CHANGE',
+        entityId: auth.currentUser.uid,
+        entityType: 'USER',
+        performedBy: auth.currentUser.uid,
+        performedByName: user?.displayName || auth.currentUser.displayName || 'User',
+        details: 'User successfully updated security password',
+        result: 'SUCCESS',
+      });
     } catch (err: any) {
       if (err.code === 'auth/requires-recent-login') {
-        // Offer password reset link if re-authentication needed
-        if (user?.email) {
-          await sendPasswordResetEmail(auth, user.email);
-          setPasswordStatus({ 
-            type: 'error', 
-            message: 'Recent security authentication required. A secure reset link has been dispatched to your email address.' 
+        if (auth.currentUser?.email) {
+          await sendPasswordResetEmail(auth, auth.currentUser.email).catch(() => {});
+          setPasswordStatus({
+            type: 'error',
+            message: 'Recent security authentication required. A secure reset link has been dispatched to your email address.',
           });
+        } else {
+          setPasswordStatus({ type: 'error', message: formatFirebaseAuthError(err) });
         }
       } else {
-        setPasswordStatus({ type: 'error', message: err.message || 'Failed to update password.' });
+        setPasswordStatus({ type: 'error', message: formatFirebaseAuthError(err) });
       }
     } finally {
       setIsUpdatingPassword(false);
@@ -214,12 +221,15 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
   const handleSendEmailVerification = async () => {
     setIsEmailSending(true);
     setEmailStatus(null);
+    setEmailErrorMessage(null);
     try {
       if (!auth.currentUser) {
         setEmailStatus('AUTH_REQUIRED');
         return;
       }
+      await auth.currentUser.reload().catch(() => {});
       if (auth.currentUser.emailVerified) {
+        setEmailVerifiedState(true);
         setEmailStatus('ALREADY_VERIFIED');
         return;
       }
@@ -240,15 +250,33 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
           setEmailStatus('FIREBASE_SENT');
         } else {
           setEmailStatus('PROVIDER_ERROR');
+          setEmailErrorMessage(data.error || 'Email verification request failed.');
         }
       } else {
         await sendEmailVerification(auth.currentUser);
         setEmailStatus('FIREBASE_SENT');
       }
-    } catch {
-      setEmailStatus('PROVIDER_NOT_CONFIGURED');
+    } catch (err: any) {
+      setEmailStatus('FIREBASE_ERROR');
+      setEmailErrorMessage(formatFirebaseAuthError(err));
     } finally {
       setIsEmailSending(false);
+    }
+  };
+
+  const handleRefreshEmailVerificationStatus = async () => {
+    if (!auth.currentUser) {
+      setEmailStatus('AUTH_REQUIRED');
+      return;
+    }
+    try {
+      await auth.currentUser.reload();
+      const verified = Boolean(auth.currentUser.emailVerified);
+      setEmailVerifiedState(verified);
+      setEmailStatus(verified ? 'ALREADY_VERIFIED' : 'STILL_UNVERIFIED');
+    } catch (err: any) {
+      setEmailStatus('FIREBASE_ERROR');
+      setEmailErrorMessage(formatFirebaseAuthError(err));
     }
   };
 
@@ -609,7 +637,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
                 </div>
               </div>
 
-              {auth.currentUser?.emailVerified ? (
+              {(emailVerifiedState || auth.currentUser?.emailVerified) ? (
                 <span className="px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full text-xs font-black shrink-0">
                   VERIFIED
                 </span>
@@ -632,6 +660,25 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
               </div>
             )}
 
+            {emailStatus === 'FIREBASE_ERROR' && (
+              <div className="p-4 bg-red-50 border border-red-200 rounded-2xl mb-4 text-xs font-bold text-red-800">
+                {emailErrorMessage || 'Could not send Firebase verification email.'}
+              </div>
+            )}
+
+            {emailStatus === 'STILL_UNVERIFIED' && (
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl mb-4 text-xs font-bold text-amber-900">
+                Your email is not verified yet. Open the verification link in your inbox, then click Refresh Status.
+              </div>
+            )}
+
+            {emailStatus === 'ALREADY_VERIFIED' && (
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl mb-4 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Your email address is verified with Firebase Authentication.</span>
+              </div>
+            )}
+
             {emailStatus === 'PROVIDER_NOT_CONFIGURED' && (
               <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl mb-4 text-xs font-bold text-amber-900">
                 <span className="block text-amber-800 uppercase tracking-wide font-black mb-1">
@@ -645,7 +692,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
 
             {emailStatus === 'PROVIDER_ERROR' && (
               <div className="p-4 bg-red-50 border border-red-200 rounded-2xl mb-4 text-xs font-bold text-red-800">
-                The configured email provider could not dispatch the verification email right now. Please try again later.
+                {emailErrorMessage || 'The configured email provider could not dispatch the verification email right now. Please try again later.'}
               </div>
             )}
 
@@ -660,17 +707,28 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
               </div>
             )}
 
-            <button
-              onClick={handleSendEmailVerification}
-              disabled={isEmailSending || Boolean(auth.currentUser?.emailVerified)}
-              className="px-5 py-2.5 bg-[#0F172A] hover:bg-[#1E293B] disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-black rounded-xl uppercase tracking-wider shadow-sm transition-all"
-            >
-              {auth.currentUser?.emailVerified
-                ? 'Email Already Verified'
-                : isEmailSending
-                ? 'Sending Link...'
-                : 'Send Verification Email'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleSendEmailVerification}
+                disabled={isEmailSending || emailVerifiedState || Boolean(auth.currentUser?.emailVerified)}
+                className="px-5 py-2.5 bg-[#0F172A] hover:bg-[#1E293B] disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-black rounded-xl uppercase tracking-wider shadow-sm transition-all"
+              >
+                {(emailVerifiedState || auth.currentUser?.emailVerified)
+                  ? 'Email Already Verified'
+                  : isEmailSending
+                  ? 'Sending Link...'
+                  : 'Send Verification Email'}
+              </button>
+              {!(emailVerifiedState || auth.currentUser?.emailVerified) && (
+                <button
+                  type="button"
+                  onClick={handleRefreshEmailVerificationStatus}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-black rounded-xl uppercase tracking-wider transition-all"
+                >
+                  Refresh Status
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Phone / SMS Verification Card */}

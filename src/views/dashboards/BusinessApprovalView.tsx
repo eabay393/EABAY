@@ -61,7 +61,7 @@ export const BusinessApprovalView: React.FC = () => {
 
         {/* Verification Center */}
         <VerificationCenter 
-          businessId={user?.uid || 'merchant-demo'}
+          businessId={user?.uid || ''}
           businessName={user?.businessName || user?.displayName || 'Registered Merchant'}
           businessType={roleType}
           currentStatus={currentStatus}

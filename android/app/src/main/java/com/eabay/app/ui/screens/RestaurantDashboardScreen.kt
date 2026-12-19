@@ -2,13 +2,14 @@ package com.eabay.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,18 +28,19 @@ import com.eabay.app.theme.*
 fun RestaurantDashboardScreen(
     restaurant: Restaurant,
     orders: List<Order>,
+    onBack: () -> Unit = {},
     onVerifyPayment: (String) -> Unit,
     onRejectPayment: (String) -> Unit
 ) {
     var activeTab by remember { mutableStateOf("verification") }
     val context = LocalContext.current
 
-    // Only orders belonging to THIS restaurant (strict data isolation!)
+    // Strict tenant isolation: only orders belonging to this restaurant
     val restaurantOrders = orders.filter { it.restaurantId == restaurant.id }
     val pendingPayments = restaurantOrders.filter {
         it.paymentStatus == PaymentStatus.PENDING_RESTAURANT_VERIFICATION ||
-        it.paymentStatus == PaymentStatus.PROOF_SUBMITTED ||
-        it.paymentStatus == PaymentStatus.PAYMENT_SUBMITTED
+            it.paymentStatus == PaymentStatus.PROOF_SUBMITTED ||
+            it.paymentStatus == PaymentStatus.PAYMENT_SUBMITTED
     }
 
     LazyColumn(
@@ -52,21 +54,26 @@ fun RestaurantDashboardScreen(
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder),
+                border = BorderStroke(1.dp, EabayBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                    modifier = Modifier.padding(14.dp).fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(restaurant.name, fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayTextPrimary)
-                        Text("${restaurant.suburb}, ${restaurant.province} • Kitchen Terminal", fontSize = 11.sp, color = EabayTextSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = EabayTextPrimary)
+                        }
+                        Column {
+                            Text(restaurant.name, fontWeight = FontWeight.Black, fontSize = 17.sp, color = EabayTextPrimary)
+                            Text("${restaurant.suburb}, ${restaurant.province} • Kitchen Terminal", fontSize = 11.sp, color = EabayTextSecondary)
+                        }
                     }
                     Surface(color = EabayLightGreen, shape = RoundedCornerShape(8.dp)) {
                         Text(
-                            if (restaurant.isOpen) "ONLINE" else "OFFLINE",
+                            if (restaurant.isOpen) "OPEN" else "UNDER REVIEW",
                             color = EabayGreen,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -86,14 +93,14 @@ fun RestaurantDashboardScreen(
             ) {
                 listOf(
                     "verification" to "Verification (${pendingPayments.size})",
-                    "orders" to "Kitchen Orders (${restaurantOrders.size})",
-                    "accounts" to "Payment Accounts"
+                    "orders" to "Orders (${restaurantOrders.size})",
+                    "accounts" to "Bank / Transfer"
                 ).forEach { (id, label) ->
                     val isSelected = activeTab == id
                     Surface(
                         color = if (isSelected) EabayGreen else EabaySurface,
                         shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) EabayGreen else EabayBorder),
+                        border = BorderStroke(1.dp, if (isSelected) EabayGreen else EabayBorder),
                         modifier = Modifier.weight(1f)
                     ) {
                         TextButton(onClick = { activeTab = id }) {
@@ -114,7 +121,7 @@ fun RestaurantDashboardScreen(
         if (activeTab == "verification") {
             item {
                 Text("PAYMENT VERIFICATION QUEUE", fontWeight = FontWeight.Black, fontSize = 13.sp, color = EabayTextPrimary)
-                Text("Verify customer merchant codes & till slips before food preparation", fontSize = 11.sp, color = EabayTextSecondary)
+                Text("Verify direct transfer slips & references before kitchen preparation", fontSize = 11.sp, color = EabayTextSecondary)
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
@@ -138,7 +145,7 @@ fun RestaurantDashboardScreen(
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = EabayLightAmber),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, EabayGold),
+                        border = BorderStroke(1.dp, EabayGold),
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
@@ -155,6 +162,9 @@ fun RestaurantDashboardScreen(
                             Text("Customer: ${order.customerName} (${order.customerPhone})", fontSize = 12.sp, color = EabayTextPrimary)
                             Text("Method: ${order.paymentMethod}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = EabayTextPrimary)
                             Text("Reference: ${order.paymentReference}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = EabayGreen)
+                            if (!order.paymentProofUrl.isNullOrBlank()) {
+                                Text("Receipt path: ${order.paymentProofUrl}", fontSize = 11.sp, color = EabayNavy)
+                            }
 
                             Spacer(modifier = Modifier.height(10.dp))
 
@@ -188,7 +198,7 @@ fun RestaurantDashboardScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
-                                    Text("WhatsApp Info", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("WhatsApp", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 }
                             }
                         }
@@ -197,27 +207,66 @@ fun RestaurantDashboardScreen(
             }
         }
 
-        // TAB 3: PAYMENT ACCOUNTS SETUP
+        // TAB 2: KITCHEN ORDERS
+        if (activeTab == "orders") {
+            item {
+                Text("KITCHEN ORDER QUEUE", fontWeight = FontWeight.Black, fontSize = 13.sp, color = EabayTextPrimary)
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+            if (restaurantOrders.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = EabaySurface),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("No orders for this kitchen yet.", modifier = Modifier.padding(24.dp), color = EabayTextSecondary, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                items(restaurantOrders) { order ->
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = EabaySurface),
+                        border = BorderStroke(1.dp, EabayBorder),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Order #${order.orderNumber}", fontWeight = FontWeight.Black, fontSize = 14.sp, color = EabayNavy)
+                                Text(order.status.name.replace("_", " "), fontWeight = FontWeight.Bold, fontSize = 11.sp, color = EabayGreen)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text("${order.customerName} • ${order.customerAddress}", fontSize = 12.sp, color = EabayTextSecondary)
+                            Text("Total: R ${String.format("%.2f", order.total)} (${order.paymentStatus.name.replace("_", " ")})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 3: DIRECT PAYMENT ACCOUNTS SETUP
         if (activeTab == "accounts") {
             item {
                 Text("RESTAURANT PAYMENT CONFIGURATION", fontWeight = FontWeight.Black, fontSize = 13.sp, color = EabayTextPrimary)
-                Text("Each restaurant has distinct payment accounts for customers to pay into", fontSize = 11.sp, color = EabayTextSecondary)
+                Text("Customers pay directly into your verified bank or mobile money accounts during pre-launch.", fontSize = 11.sp, color = EabayTextSecondary)
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder),
+                    border = BorderStroke(1.dp, EabayBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Shop2Shop Merchant Code: ${restaurant.paymentAccounts.shop2shopMerchantCode ?: "DEMO-S2S"}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Account Holder: ${restaurant.paymentAccounts.bankAccountName ?: restaurant.name}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text("Bank: ${restaurant.paymentAccounts.bankName ?: "Not configured"}", fontSize = 12.sp)
+                        Text("Account Number: ${restaurant.paymentAccounts.bankAccountNumber ?: "Not configured"}", fontSize = 12.sp)
+                        Text("Branch Code: ${restaurant.paymentAccounts.bankBranchCode ?: "-"}", fontSize = 12.sp)
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Kazang Terminal Code: ${restaurant.paymentAccounts.kazangCode ?: "DEMO-KAZ"}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Bank: ${restaurant.paymentAccounts.bankName ?: "FNB"}", fontSize = 12.sp)
-                        Text("Account Number: ${restaurant.paymentAccounts.bankAccountNumber ?: "62849102847"}", fontSize = 12.sp)
-                        Text("Branch Code: ${restaurant.paymentAccounts.bankBranchCode ?: "250655"}", fontSize = 12.sp)
+                        Text("WhatsApp Slip Confirmation: ${restaurant.whatsappNumber}", fontSize = 12.sp, color = EabayGreen, fontWeight = FontWeight.Bold)
+                        Text("Cash on Delivery: ${if (restaurant.paymentAccounts.cashEnabled) "Enabled" else "Disabled"}", fontSize = 12.sp)
                     }
                 }
             }

@@ -4,6 +4,7 @@ import {
   X, ChevronDown, ChevronUp, ThumbsUp, Sparkles, Send, Image as ImageIcon
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 export interface CommunityQuestion {
   id: string;
@@ -82,20 +83,26 @@ export const CommunityQASubsection: React.FC<CommunityQASubsectionProps> = ({
   const [screenshotData, setScreenshotData] = useState<string | null>(null);
   const [screenshotName, setScreenshotName] = useState<string>('');
   const [isCapturing, setIsCapturing] = useState(false);
+  const [isUploadingScreenshot, setIsUploadingScreenshot] = useState(false);
+  const [screenshotError, setScreenshotError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setScreenshotName(file.name);
-      const reader = new FileReader();
-      reader.onload = () => {
-        setScreenshotData(reader.result as string);
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    setIsUploadingScreenshot(true);
+    setScreenshotError(null);
+    const res = await cloudStorageService.uploadFile(file, file.name, 'reviews', targetId);
+    setIsUploadingScreenshot(false);
+    if (!res.success || !res.url) {
+      setScreenshotError(res.error || 'Image upload failed. Please sign in and retry.');
+      return;
     }
+    setScreenshotName(file.name);
+    setScreenshotData(res.url);
   };
 
   const handleCaptureScreen = () => {
@@ -373,20 +380,24 @@ export const CommunityQASubsection: React.FC<CommunityQASubsectionProps> = ({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      disabled={isUploadingScreenshot}
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Upload className="w-3.5 h-3.5 text-blue-500" />
-                      <span>Upload Image</span>
+                      <span>{isUploadingScreenshot ? 'Uploading...' : 'Upload Image'}</span>
                     </button>
 
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
                       className="hidden"
                       onChange={handleFileUpload}
                     />
                   </div>
+                )}
+                {screenshotError && (
+                  <p className="text-[11px] font-bold text-rose-600">{screenshotError}</p>
                 )}
               </div>
 

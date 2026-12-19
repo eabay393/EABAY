@@ -1,16 +1,41 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, RefreshCw, ShoppingBag, Clock, LifeBuoy, MessageSquare, Navigation, Radio, MapPin } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useTranslation } from '../lib/i18n';
 import { OrderHelpModal } from '../components/support/OrderHelpModal';
 import { LiveOrderTracker } from '../components/tracking/LiveOrderTracker';
 import { Order } from '../types';
+import { confirmUserAction } from '../lib/uiFeedback';
+import { auth } from '../lib/firebase';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 export const OrdersView: React.FC = () => {
-  const { orders, restaurants, user, setActiveTab, addToCart, clearCart, setSelectedOrderId, cartRestaurantId, language, openChat } = useAppStore();
+  const { orders, restaurants, user, setActiveTab, addToCart, clearCart, setSelectedOrderId, upsertServerOrders, cartRestaurantId, language, openChat } = useAppStore();
   const { t } = useTranslation(language);
   const [helpOrder, setHelpOrder] = useState<Order | null>(null);
   const [selectedTrackOrderId, setSelectedTrackOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const syncServerOrders = async () => {
+      if (!auth.currentUser) return;
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/orders/my', { headers });
+        if (!res.ok || !active) return;
+        const data = await res.json().catch(() => ({}));
+        if (active && Array.isArray(data.orders) && data.orders.length > 0) {
+          upsertServerOrders(data.orders);
+        }
+      } catch {
+        // Keep cached orders if offline
+      }
+    };
+    void syncServerOrders();
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, upsertServerOrders]);
 
   // Filter user orders, with safe fallback to demo orders if user has none yet
   const myOrders = orders.filter(o => !user?.uid || o.customerId === user?.uid || o.customerId === 'default-user' || o.customerId === 'current-user');
@@ -20,9 +45,14 @@ export const OrdersView: React.FC = () => {
     displayOrders.find(o => o.status !== 'DELIVERED' && o.status !== 'CANCELLED') || 
     displayOrders[0];
 
-  const handleReorder = (order: typeof orders[0]) => {
+  const handleReorder = async (order: typeof orders[0]) => {
     if (cartRestaurantId && cartRestaurantId !== order.restaurantId) {
-      if (!window.confirm('This will clear your current cart. Continue?')) return;
+      const confirmed = await confirmUserAction({
+        title: 'Replace Current Cart?',
+        message: 'Reordering from this restaurant will replace items currently in your cart.',
+        confirmLabel: 'Replace Cart',
+      });
+      if (!confirmed) return;
       clearCart();
     }
     
@@ -127,9 +157,22 @@ export const OrdersView: React.FC = () => {
                     </div>
                     <div className="text-right">
                       <span className="font-black text-slate-900 block">{order.currency}{order.totalAmount.toFixed(2)}</span>
-                      <span className={`text-[10px] font-black uppercase px-2 py-1 rounded-md mt-1 inline-block ${isDelivered ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}`}>
-                        {order.status.replace(/_/g, ' ')}
-                      </span>
+                      <div className="flex items-center justify-end gap-1.5 mt-1">
+                        {order.paymentStatus && (
+                          <span className={`text-[10px] font-black uppercase px-2 py-1 rounded-md inline-block ${
+                            order.paymentStatus === 'PAID'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : order.paymentStatus === 'PAYMENT_REJECTED' || order.paymentStatus === 'FAILED'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}>
+                            {order.paymentStatus.replace(/_/g, ' ')}
+                          </span>
+                        )}
+                        <span className={`text-[10px] font-black uppercase px-2 py-1 rounded-md inline-block ${isDelivered ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}`}>
+                          {order.status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
                     </div>
                   </div>
                   

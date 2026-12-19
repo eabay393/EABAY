@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { 
   Sparkles, Camera, Upload, CheckCircle2, ShoppingBag, 
   MessageSquare, Heart, Award, Home as HomeIcon, 
-  Send, Landmark, Briefcase, Printer, Truck, ArrowRight, X, ChevronRight
+  Send, Landmark, Briefcase, Printer, Truck, ArrowRight, X, ChevronRight, Loader2
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useTranslation } from '../../lib/i18n';
 import { CartItem } from '../../types';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
 
 export type CardCategoryType = 
   | 'wedding' 
@@ -123,12 +125,16 @@ export const CustomCardStudio: React.FC<{
   const [dateVenueText, setDateVenueText] = useState('Saturday, December 12, 2026 • Skylight Grand Hall, Addis Ababa');
   const [contactText, setContactText] = useState('RSVP: +251 91 123 4567 / +27 82 555 0192');
   const [uploadedPhoto, setUploadedPhoto] = useState<string>('');
+  const [uploadedPhotoPreview, setUploadedPhotoPreview] = useState<string>('');
   
   // Customization options
   const [cardFinish, setCardFinish] = useState<'matte' | 'gold_foil' | 'linen' | 'kraft'>('gold_foil');
   const [quantityPack, setQuantityPack] = useState<100 | 250 | 500>(100);
   const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
   const [photoUrlInput, setPhotoUrlInput] = useState('');
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoUploadProgress, setPhotoUploadProgress] = useState(0);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState<string | null>(null);
 
   const activeCategoryConfig = CARD_CATEGORIES.find(c => c.id === selectedCat) || CARD_CATEGORIES[0];
@@ -167,16 +173,32 @@ export const CustomCardStudio: React.FC<{
     }
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setUploadedPhoto(reader.result as string);
-        setIsPhotoModalOpen(false);
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    setPhotoUploading(true);
+    setPhotoUploadProgress(0);
+    setPhotoUploadError(null);
+    const res = await cloudStorageService.replaceFile(
+      uploadedPhoto || undefined,
+      file,
+      file.name,
+      'printing-files',
+      {
+        entityId: selectedCat,
+        entityType: 'custom_print_artwork',
+        onProgress: setPhotoUploadProgress,
+      }
+    );
+    setPhotoUploading(false);
+    if (!res.success || !res.url) {
+      setPhotoUploadError(res.error || 'Failed to upload card artwork. Please sign in and retry.');
+      return;
     }
+    setUploadedPhoto(res.url);
+    setUploadedPhotoPreview(res.signedUrl || res.url);
+    setIsPhotoModalOpen(false);
   };
 
   const handleAddToCart = () => {
@@ -390,7 +412,14 @@ export const CustomCardStudio: React.FC<{
                 {uploadedPhoto && (
                   <button
                     type="button"
-                    onClick={() => setUploadedPhoto('')}
+                    onClick={async () => {
+                      const prev = uploadedPhoto;
+                      setUploadedPhoto('');
+                      setUploadedPhotoPreview('');
+                      if (prev.startsWith('/api/storage/files/')) {
+                        await cloudStorageService.deleteFile(prev);
+                      }
+                    }}
                     className="text-xs text-rose-500 hover:underline font-bold"
                   >
                     Remove Photo
@@ -526,7 +555,7 @@ export const CustomCardStudio: React.FC<{
               <div className="relative z-10 py-6 flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
                 {uploadedPhoto ? (
                   <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl overflow-hidden border-2 border-amber-400/60 shadow-lg shrink-0 bg-slate-800">
-                    <img src={uploadedPhoto} alt="Card Custom" className="w-full h-full object-cover" />
+                    <img src={uploadedPhotoPreview || uploadedPhoto} alt="Card Custom" className="w-full h-full object-cover" />
                   </div>
                 ) : (
                   <div className="w-20 h-20 rounded-2xl bg-white/5 border border-dashed border-white/20 flex flex-col items-center justify-center text-slate-400 p-2 shrink-0">
@@ -592,16 +621,30 @@ export const CustomCardStudio: React.FC<{
 
             <div className="space-y-3">
               <label className="p-4 rounded-2xl bg-slate-50 border-2 border-dashed border-slate-300 hover:border-emerald-500 text-center block cursor-pointer transition-colors">
-                <Upload className="w-6 h-6 text-emerald-600 mx-auto mb-1" />
-                <span className="text-xs font-bold text-slate-700 block">Upload Image from Device</span>
+                {photoUploading ? (
+                  <Loader2 className="w-6 h-6 text-emerald-600 mx-auto mb-1 animate-spin" />
+                ) : (
+                  <Upload className="w-6 h-6 text-emerald-600 mx-auto mb-1" />
+                )}
+                <span className="text-xs font-bold text-slate-700 block">
+                  {photoUploading ? 'Uploading image...' : 'Upload Image from Device'}
+                </span>
                 <span className="text-[10px] text-slate-400">JPG, PNG, WebP supported</span>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  disabled={photoUploading}
                   onChange={handlePhotoUpload}
                   className="hidden"
                 />
               </label>
+
+              <StorageUploadStatus
+                uploading={photoUploading}
+                progress={photoUploadProgress}
+                label="Uploading print artwork to private storage..."
+                error={photoUploadError}
+              />
 
               <div className="flex items-center gap-2">
                 <input
@@ -616,6 +659,7 @@ export const CustomCardStudio: React.FC<{
                   onClick={() => {
                     if (photoUrlInput.trim()) {
                       setUploadedPhoto(photoUrlInput.trim());
+                      setUploadedPhotoPreview(photoUrlInput.trim());
                       setIsPhotoModalOpen(false);
                     }
                   }}

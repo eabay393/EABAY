@@ -14,26 +14,44 @@ export interface ServiceAccountCredentials {
   project_id?: string;
 }
 
+function cleanConfigString(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^[,\s]+|[,\s]+$/g, '')
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
 export function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  let projectId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
-  let firestoreDatabaseId = (process.env.FIRESTORE_DATABASE_ID || '(default)').trim();
+  const envProjectId = cleanConfigString(
+    process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID
+  );
+  const envDatabaseId = cleanConfigString(
+    process.env.FIRESTORE_DATABASE_ID || process.env.VITE_FIRESTORE_DATABASE_ID
+  );
+
+  let fileProjectId = '';
+  let fileDatabaseId = '';
 
   try {
     const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
       const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (parsed?.projectId && typeof parsed.projectId === 'string') {
-        projectId = parsed.projectId.trim();
+        fileProjectId = parsed.projectId.trim();
       }
       if (parsed?.firestoreDatabaseId && typeof parsed.firestoreDatabaseId === 'string') {
-        firestoreDatabaseId = parsed.firestoreDatabaseId.trim();
+        fileDatabaseId = parsed.firestoreDatabaseId.trim();
       }
     }
   } catch {
     // Keep env fallback
   }
 
-  return { projectId, firestoreDatabaseId };
+  return {
+    projectId: fileProjectId || envProjectId,
+    firestoreDatabaseId: fileDatabaseId || envDatabaseId || '(default)',
+  };
 }
 
 export function loadServiceAccountCredentials(): ServiceAccountCredentials | null {
@@ -68,7 +86,7 @@ export function isFirestoreAdminConfigured(): boolean {
   return Boolean(loadServiceAccountCredentials());
 }
 
-let cachedSaToken: { token: string; expiresAtMs: number } | null = null;
+const cachedTokens = new Map<string, { token: string; expiresAtMs: number }>();
 
 function base64Url(input: Buffer | string): string {
   return Buffer.from(input)
@@ -78,59 +96,99 @@ function base64Url(input: Buffer | string): string {
     .replace(/\//g, '_');
 }
 
+export async function getGoogleAccessTokenForScope(
+  scope: string,
+  options: { fetchImpl?: typeof fetch; allowAdc?: boolean } = {}
+): Promise<{ token: string; source: 'service_account' | 'adc' } | null> {
+  const fetchImpl = options.fetchImpl || fetch;
+  const nowMs = Date.now();
+  const cached = cachedTokens.get(scope);
+  if (cached && cached.expiresAtMs - 60_000 > nowMs) {
+    return { token: cached.token, source: 'service_account' };
+  }
+
+  const sa = loadServiceAccountCredentials();
+  if (sa) {
+    const nowSec = Math.floor(nowMs / 1000);
+    const tokenUri = sa.token_uri || 'https://oauth2.googleapis.com/token';
+    const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+    const claim = base64Url(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope,
+        aud: tokenUri,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    );
+    const unsigned = `${header}.${claim}`;
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(unsigned);
+    signer.end();
+    const signature = base64Url(signer.sign(sa.private_key));
+    const assertion = `${unsigned}.${signature}`;
+
+    const res = await fetchImpl(tokenUri, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }).toString(),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Google OAuth2 token exchange failed (HTTP ${res.status})`);
+    }
+
+    const json = (await res.json()) as { access_token?: string; expires_in?: number };
+    if (!json.access_token) {
+      throw new Error('Google OAuth2 token response missing access_token');
+    }
+
+    cachedTokens.set(scope, {
+      token: json.access_token,
+      expiresAtMs: Date.now() + (Number(json.expires_in) || 3600) * 1000,
+    });
+    return { token: json.access_token, source: 'service_account' };
+  }
+
+  if (options.allowAdc) {
+    const adcCached = cachedTokens.get(`adc:${scope}`);
+    if (adcCached && adcCached.expiresAtMs - 60_000 > nowMs) {
+      return { token: adcCached.token, source: 'adc' };
+    }
+
+    try {
+      const modName = 'google-auth-library';
+      const { GoogleAuth } = await import(/* @vite-ignore */ modName);
+      const auth = new GoogleAuth({ scopes: [scope] });
+      const client = await auth.getClient();
+      const tokenRes = await client.getAccessToken();
+      const token = typeof tokenRes === 'string' ? tokenRes : tokenRes?.token;
+      if (token) {
+        cachedTokens.set(`adc:${scope}`, {
+          token,
+          expiresAtMs: Date.now() + 300_000,
+        });
+        return { token, source: 'adc' };
+      }
+    } catch {
+      // ADC unavailable in this runtime
+    }
+  }
+
+  return null;
+}
+
 export async function getFirestoreAdminAccessToken(
   fetchImpl: typeof fetch = fetch
 ): Promise<string | null> {
-  const sa = loadServiceAccountCredentials();
-  if (!sa) return null;
-
-  const nowMs = Date.now();
-  if (cachedSaToken && cachedSaToken.expiresAtMs - 60_000 > nowMs) {
-    return cachedSaToken.token;
-  }
-
-  const nowSec = Math.floor(nowMs / 1000);
-  const tokenUri = sa.token_uri || 'https://oauth2.googleapis.com/token';
-  const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const claim = base64Url(
-    JSON.stringify({
-      iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/datastore',
-      aud: tokenUri,
-      iat: nowSec,
-      exp: nowSec + 3600,
-    })
-  );
-  const unsigned = `${header}.${claim}`;
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(unsigned);
-  signer.end();
-  const signature = base64Url(signer.sign(sa.private_key));
-  const assertion = `${unsigned}.${signature}`;
-
-  const res = await fetchImpl(tokenUri, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }).toString(),
+  const result = await getGoogleAccessTokenForScope('https://www.googleapis.com/auth/datastore', {
+    fetchImpl,
+    allowAdc: false,
   });
-
-  if (!res.ok) {
-    throw new Error(`Google OAuth2 token exchange failed (HTTP ${res.status})`);
-  }
-
-  const json = (await res.json()) as { access_token?: string; expires_in?: number };
-  if (!json.access_token) {
-    throw new Error('Google OAuth2 token response missing access_token');
-  }
-
-  cachedSaToken = {
-    token: json.access_token,
-    expiresAtMs: Date.now() + (Number(json.expires_in) || 3600) * 1000,
-  };
-  return cachedSaToken.token;
+  return result?.token || null;
 }
 
 // =========================================================================
@@ -329,7 +387,7 @@ export async function fetchFirestoreCollectionStrict(
     token = options.bearerToken;
   }
 
-  const pageSize = Math.min(200, Math.max(1, options.pageSize || 100));
+  const pageSize = Math.min(200, Math.max(1, options.pageSize || 50));
   const url = `${baseUrl}/${encodeURIComponent(collectionName)}?pageSize=${pageSize}`;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) {
@@ -459,5 +517,109 @@ export async function commitFirestoreAtomicWrites(
     return { committed: true };
   } catch (err: any) {
     return { committed: false, reason: err?.message || 'Firestore batch commit network error' };
+  }
+}
+
+const RESERVED_JWT_CLAIMS = new Set([
+  'iss',
+  'aud',
+  'sub',
+  'iat',
+  'exp',
+  'auth_time',
+  'user_id',
+  'email',
+  'email_verified',
+  'phone_number',
+  'name',
+  'picture',
+  'firebase',
+  'nbf',
+  'jti',
+]);
+
+export async function ensureFirebaseSupabaseRoleClaim(
+  uid: string,
+  existingClaims: Record<string, any> = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<{ updated: boolean; reason?: string }> {
+  if (existingClaims.role === 'authenticated') {
+    return { updated: false, reason: 'already_present' };
+  }
+
+  const saToken = await getGoogleAccessTokenForScope(
+    'https://www.googleapis.com/auth/identitytoolkit',
+    { fetchImpl, allowAdc: false }
+  );
+  if (!saToken?.token) {
+    return { updated: false, reason: 'service_account_unconfigured' };
+  }
+
+  const { projectId } = loadFirebaseAppletConfig();
+  if (!projectId) {
+    return { updated: false, reason: 'project_id_missing' };
+  }
+
+  // Preserve custom claims from existing JWT and Identity Toolkit lookup before calling accounts:update
+  const preservedClaims: Record<string, any> = {};
+  for (const [k, v] of Object.entries(existingClaims || {})) {
+    if (!RESERVED_JWT_CLAIMS.has(k)) {
+      preservedClaims[k] = v;
+    }
+  }
+
+  try {
+    const lookupUrl = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:lookup`;
+    const lookupRes = await fetchImpl(lookupUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${saToken.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ localId: [uid] }),
+    });
+    if (lookupRes.ok) {
+      const lookupData: any = await lookupRes.json().catch(() => null);
+      const rawAttrs = lookupData?.users?.[0]?.customAttributes;
+      if (typeof rawAttrs === 'string' && rawAttrs.trim()) {
+        const parsedAttrs = JSON.parse(rawAttrs);
+        if (parsedAttrs && typeof parsedAttrs === 'object') {
+          Object.assign(preservedClaims, parsedAttrs);
+        }
+      }
+    }
+  } catch {
+    // Continue with preserved JWT custom claims if lookup fails
+  }
+
+  if (preservedClaims.role === 'authenticated') {
+    return { updated: false, reason: 'already_present' };
+  }
+
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:update`;
+  const mergedCustomClaims = {
+    ...preservedClaims,
+    role: 'authenticated',
+  };
+
+  try {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${saToken.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        localId: uid,
+        customAttributes: JSON.stringify(mergedCustomClaims),
+      }),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return { updated: false, reason: `HTTP ${res.status}: ${txt.slice(0, 120)}` };
+    }
+    return { updated: true };
+  } catch (err: any) {
+    return { updated: false, reason: err?.message || 'Network error' };
   }
 }

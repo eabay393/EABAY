@@ -2,13 +2,13 @@ package com.eabay.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -30,6 +31,8 @@ import com.eabay.app.theme.*
 @Composable
 fun HomeScreen(
     restaurants: List<Restaurant>,
+    deliveryAddress: String = "120 Oxford Rd, Rosebank, Johannesburg",
+    isBackendConnected: Boolean = false,
     onSelectRestaurant: (String) -> Unit,
     onNavigateService: (String) -> Unit
 ) {
@@ -56,6 +59,28 @@ fun HomeScreen(
         "JOBS" to "💼",
         "PRINTING" to "🖨️"
     )
+
+    val filteredRestaurants = remember(restaurants, searchQuery, selectedCategory) {
+        val q = searchQuery.trim().lowercase()
+        val cat = selectedCategory?.lowercase()
+        restaurants.filter { r ->
+            val matchesQuery = q.isBlank() ||
+                r.name.lowercase().contains(q) ||
+                r.cuisine.lowercase().contains(q) ||
+                r.suburb.lowercase().contains(q) ||
+                r.city.lowercase().contains(q) ||
+                r.menu.any { it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }
+
+            val matchesCategory = cat == null || when (cat) {
+                "vegetarian" -> r.menu.any { it.isVegetarian }
+                "specials" -> r.menu.any { it.isPopular }
+                "injera" -> r.cuisine.lowercase().contains("injera") || r.description.lowercase().contains("injera") || r.menu.any { it.description.lowercase().contains("injera") || it.name.lowercase().contains("injera") }
+                else -> r.menu.any { it.category.lowercase().contains(cat) || it.name.lowercase().contains(cat) } ||
+                    r.cuisine.lowercase().contains(cat)
+            }
+            matchesQuery && matchesCategory
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -89,23 +114,23 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Row {
-                                Text("ET", fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayNavy)
-                                Text("OS", fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayGold)
-                                Text("AS", fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayGreen)
+                                Text("EA", fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayNavy)
+                                Text("B", fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayGold)
+                                Text("AY", fontWeight = FontWeight.Black, fontSize = 18.sp, color = EabayGreen)
                             }
-                            Text("Smart Way Ethiopian in SA", fontSize = 9.sp, color = EabayTextSecondary, fontWeight = FontWeight.SemiBold)
+                            Text("The World in Your Hands", fontSize = 9.sp, color = EabayTextSecondary, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
-                    // Demo Mode Badge
+                    // Live connection indicator
                     Surface(
-                        color = EabayLightGreen,
+                        color = if (isBackendConnected) EabayLightGreen else EabayLightAmber,
                         shape = RoundedCornerShape(8.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, EabayGreen)
+                        border = BorderStroke(1.dp, if (isBackendConnected) EabayGreen else EabayGold)
                     ) {
                         Text(
-                            "DEMO_MODE",
-                            color = EabayGreen,
+                            if (isBackendConnected) "LIVE SYNC" else "OFFLINE CATALOG",
+                            color = if (isBackendConnected) EabayGreen else Color(0xFF7A5900),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -119,7 +144,9 @@ fun HomeScreen(
                 Surface(
                     color = EabayBg,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigateService("account") }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -129,7 +156,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("DELIVER TO", fontSize = 9.sp, color = EabayTextSecondary, fontWeight = FontWeight.Bold)
-                            Text("Home: 120 Oxford Rd, Rosebank, Johannesburg", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = EabayTextPrimary, maxLines = 1)
+                            Text(deliveryAddress, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = EabayTextPrimary, maxLines = 1)
                         }
                         Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = EabayTextSecondary)
                     }
@@ -143,6 +170,13 @@ fun HomeScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search Ethiopian food, injera, restaurants...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = EabayTextSecondary) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search", tint = EabayTextSecondary)
+                            }
+                        }
+                    },
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = EabayGreen,
@@ -176,7 +210,7 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        .background(Brush.horizontalGradient(
                             listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)
                         ))
                 )
@@ -202,7 +236,7 @@ fun HomeScreen(
                     Surface(
                         color = if (name == "FOOD") EabayGreen else EabaySurface,
                         shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (name == "FOOD") EabayGreen else EabayBorder),
+                        border = BorderStroke(1.dp, if (name == "FOOD") EabayGreen else EabayBorder),
                         modifier = Modifier.clickable { onNavigateService(name.lowercase()) }
                     ) {
                         Row(
@@ -238,7 +272,7 @@ fun HomeScreen(
                         Surface(
                             color = if (isSelected) EabayGreen else EabaySurface,
                             shape = RoundedCornerShape(16.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) EabayGreen else EabayBorder),
+                            border = BorderStroke(1.dp, if (isSelected) EabayGreen else EabayBorder),
                             modifier = Modifier.clickable {
                                 selectedCategory = if (isSelected) null else name
                             }
@@ -279,7 +313,7 @@ fun HomeScreen(
                     color = EabayTextPrimary
                 )
                 Text(
-                    "${restaurants.size} Available",
+                    "${filteredRestaurants.size} Available",
                     fontSize = 11.sp,
                     color = EabayTextSecondary,
                     fontWeight = FontWeight.SemiBold
@@ -287,8 +321,32 @@ fun HomeScreen(
             }
         }
 
+        if (filteredRestaurants.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = EabaySurface),
+                    border = BorderStroke(1.dp, EabayBorder)
+                ) {
+                    Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No matching kitchens found", fontWeight = FontWeight.Bold, color = EabayTextPrimary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(onClick = {
+                            searchQuery = ""
+                            selectedCategory = null
+                        }) {
+                            Text("Reset Search & Filters", color = EabayGreen, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // 6. Restaurant Cards
-        items(restaurants) { restaurant ->
+        items(filteredRestaurants) { restaurant ->
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -296,7 +354,7 @@ fun HomeScreen(
                     .clickable { onSelectRestaurant(restaurant.id) },
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = EabaySurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, EabayBorder)
+                border = BorderStroke(1.dp, EabayBorder)
             ) {
                 Column {
                     Box(modifier = Modifier.fillMaxWidth().height(150.dp)) {
@@ -306,7 +364,6 @@ fun HomeScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                        // Open badge
                         Surface(
                             color = if (restaurant.isOpen) EabayGreen else Color.Gray,
                             shape = RoundedCornerShape(8.dp),
@@ -328,7 +385,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(restaurant.name, fontWeight = FontWeight.Black, fontSize = 16.sp, color = EabayTextPrimary)
                                 if (restaurant.nameAmharic != null) {
                                     Text(restaurant.nameAmharic, fontSize = 12.sp, color = EabayNavy, fontWeight = FontWeight.Bold)
@@ -365,14 +422,12 @@ fun HomeScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
 
-                            // Action buttons: WhatsApp & Call
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(
                                     onClick = {
                                         val cleanNum = restaurant.whatsappNumber.replace("[^0-9]".toRegex(), "")
-                                        val url = "https://wa.me/$cleanNum?text=Hello%20${restaurant.name},%20I%20would%20like%20to%20order"
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        context.startActivity(intent)
+                                        val url = "https://wa.me/$cleanNum?text=${Uri.encode("Hello ${restaurant.name}, I would like to order via EABAY")}"
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -384,8 +439,7 @@ fun HomeScreen(
 
                                 OutlinedButton(
                                     onClick = {
-                                        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${restaurant.phoneNumber}"))
-                                        context.startActivity(intent)
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${restaurant.phoneNumber}")))
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     shape = RoundedCornerShape(8.dp),

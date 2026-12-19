@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { JobApplication, JobApplicationStatus } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
+import { confirmUserAction } from '../../lib/uiFeedback';
 
 interface MyApplicationsModalProps {
   onClose: () => void;
@@ -73,8 +74,14 @@ export const MyApplicationsModal: React.FC<MyApplicationsModalProps> = ({
     }
   };
 
-  const handleWithdraw = (appId: string) => {
-    if (confirm('Are you sure you want to withdraw this application? This action cannot be undone.')) {
+  const handleWithdraw = async (appId: string) => {
+    const confirmed = await confirmUserAction({
+      title: 'Withdraw Application',
+      message: 'Are you sure you want to withdraw this application? This action cannot be undone.',
+      confirmLabel: 'Withdraw',
+      destructive: true,
+    });
+    if (confirmed) {
       withdrawJobApplication(appId);
       if (selectedApp?.id === appId) {
         setSelectedApp(null);

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Bell, HelpCircle, Settings, Upload, CheckCircle2, AlertCircle, FileText, Send, MessageCircle } from 'lucide-react';
+import { ShieldCheck, Bell, HelpCircle, Settings, Upload, CheckCircle2, AlertCircle, FileText, Send, MessageCircle, Eye, Download, Loader2 } from 'lucide-react';
 import { Restaurant } from '../../types';
 import { BusinessSupportHub } from '../support/BusinessSupportHub';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
 
 interface Props {
   restaurant: Restaurant;
@@ -37,6 +38,9 @@ export const RestaurantComplianceSupport: React.FC<Props> = ({
     }, 1500);
   };
 
+  const [uploadingDocKey, setUploadingDocKey] = useState<string | null>(null);
+  const [docUploadMessage, setDocUploadMessage] = useState<{ text: string; isError: boolean } | null>(null);
+
   const verificationDocs = [
     { title: 'Business Registration / Commercial License', status: 'VERIFIED', key: 'businessReg' },
     { title: 'Food Hygiene & Health Safety Certificate', status: 'VERIFIED', key: 'hygiene' },
@@ -44,6 +48,49 @@ export const RestaurantComplianceSupport: React.FC<Props> = ({
     { title: 'Proof of Physical Address (Utility Bill / Lease)', status: 'VERIFIED', key: 'addressProof' },
     { title: 'Tax Identification Number (TIN) / VAT Certificate', status: 'VERIFIED', key: 'tin' },
   ];
+
+  const handleReplaceVerificationDoc = async (
+    docKey: string,
+    docTitle: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingDocKey(docKey);
+    setDocUploadMessage(null);
+    const res = await cloudStorageService.uploadFile(
+      file,
+      file.name,
+      'verification_documents',
+      restaurant.id
+    );
+    setUploadingDocKey(null);
+
+    if (!res.success || !res.url) {
+      setDocUploadMessage({ text: res.error || 'Failed to upload document.', isError: true });
+      return;
+    }
+
+    const existingDocs = restaurant.verificationDocuments || [];
+    const updatedDocs = [
+      ...existingDocs.filter((d) => d.type !== docKey && d.type !== docTitle),
+      {
+        id: res.fileId || `doc-${Date.now()}`,
+        type: docKey,
+        name: file.name,
+        url: res.url,
+        status: 'PENDING' as const,
+        uploadedAt: Date.now(),
+      },
+    ];
+
+    if (onUpdateRestaurant) {
+      onUpdateRestaurant({ verificationDocuments: updatedDocs });
+    }
+    setDocUploadMessage({ text: `Uploaded ${file.name} for compliance review.`, isError: false });
+  };
 
   return (
     <div className="space-y-6">
@@ -73,32 +120,77 @@ export const RestaurantComplianceSupport: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="grid gap-3">
-            {verificationDocs.map(doc => (
-              <div key={doc.key} className="bg-white rounded-2xl border border-slate-100 p-4 flex items-center justify-between shadow-sm">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-600">
-                    <FileText className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="font-black text-slate-900 text-xs">{doc.title}</h4>
-                    <span className="text-[11px] text-slate-400 font-medium">Updated on platform file</span>
-                  </div>
-                </div>
+          {docUploadMessage && (
+            <div className={`p-3 rounded-2xl border text-xs font-bold ${
+              docUploadMessage.isError
+                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}>
+              {docUploadMessage.text}
+            </div>
+          )}
 
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-black flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3" /> Approved
-                  </span>
-                  <button 
-                    onClick={() => alert("Document re-upload opened.")}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors"
-                  >
-                    Replace
-                  </button>
+          <div className="grid gap-3">
+            {verificationDocs.map(doc => {
+              const storedDoc = (restaurant.verificationDocuments || []).find(
+                d => d.type === doc.key || d.type === doc.title
+              );
+              const isUploadingThis = uploadingDocKey === doc.key;
+              return (
+                <div key={doc.key} className="bg-white rounded-2xl border border-slate-100 p-4 flex items-center justify-between shadow-sm">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-600">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="font-black text-slate-900 text-xs">{doc.title}</h4>
+                      <span className="text-[11px] text-slate-400 font-medium">
+                        {storedDoc ? `${storedDoc.name} • Uploaded` : 'Updated on platform file'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {storedDoc?.url && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => cloudStorageService.openOrDownloadProtectedFile(storedDoc.url!, storedDoc.name, false)}
+                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> View
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cloudStorageService.openOrDownloadProtectedFile(storedDoc.url!, storedDoc.name, true)}
+                          className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-bold inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download
+                        </button>
+                      </>
+                    )}
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-black flex items-center gap-1 ${
+                      storedDoc?.status === 'PENDING'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}>
+                      <CheckCircle2 className="w-3 h-3" /> {storedDoc?.status === 'PENDING' ? 'In Review' : 'Approved'}
+                    </span>
+                    <label className="cursor-pointer px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1">
+                      {isUploadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>{isUploadingThis ? 'Uploading...' : 'Replace'}</span>
+                      <input
+                        type="file"
+                        accept=".pdf,image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        disabled={Boolean(uploadingDocKey)}
+                        onChange={(e) => handleReplaceVerificationDoc(doc.key, doc.title, e)}
+                      />
+                    </label>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
