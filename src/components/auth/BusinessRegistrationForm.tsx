@@ -1,21 +1,73 @@
 import React, { useState } from 'react';
-import { 
-  Store, Building2, MessageSquare, CreditCard, Utensils, 
-  ShoppingBag, ShieldCheck, CheckCircle2, AlertCircle, ArrowLeft, 
-  ArrowRight, Check, Sparkles, Clock, MapPin, Eye, EyeOff, 
-  ExternalLink, RefreshCw, Smartphone, DollarSign, Package
+import {
+  Store,
+  Building2,
+  CreditCard,
+  Utensils,
+  ShoppingBag,
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Sparkles,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  RefreshCw,
+  Upload,
+  FileText,
+  Trash2,
+  Loader2,
+  MapPin,
+  Phone,
+  Camera,
+  Share2,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { auth, db } from '../../lib/firebase';
 import {
+  auth,
+  db,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendEmailVerification,
-  updateProfile
-} from 'firebase/auth';
-import { doc, getDoc, writeBatch } from 'firebase/firestore';
-import { Restaurant, Shop, MenuItem, BusinessPaymentMethod, LocationData } from '../../types';
-import { formatFirebaseAuthError, syncSupabaseAuthClaim, upsertFirebaseUserProfile } from '../../lib/authHelpers';
+  updateProfile,
+  doc,
+  getDoc,
+  setDoc,
+  writeBatch,
+  stripUndefinedFields,
+} from '../../lib/firebase';
+import {
+  Restaurant,
+  Shop,
+  MenuItem,
+  BusinessPaymentMethod,
+  LocationData,
+} from '../../types';
+import { formatFirebaseAuthError, upsertFirebaseUserProfile } from '../../lib/authHelpers';
+import { submitBusinessVerificationToServer } from '../../lib/adminVerificationService';
+import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
+import { BusinessBrandingUploader } from '../common/BusinessBrandingUploader';
+import {
+  INTERNATIONAL_COUNTRIES,
+  OWNER_ID_TYPE_OPTIONS,
+  OwnerIdOptionValue,
+  validateInternationalIdNumber,
+} from '../../lib/businessIdOptions';
+import {
+  buildSafeWhatsAppUrl,
+  normalizeSafeExternalUrl,
+  sanitizeSocialLinks,
+} from '../../lib/businessUrls';
+import { mergeRolesArray } from '../../lib/accountRoles';
+import {
+  buildPublicPaymentSummary,
+  createEmptyMerchantPaymentConfig,
+  saveMerchantPaymentConfig,
+} from '../../lib/merchantPaymentService';
 
 export interface BusinessRegistrationFormProps {
   onSuccess?: (businessId: string) => void;
@@ -24,13 +76,39 @@ export interface BusinessRegistrationFormProps {
   isEmbedded?: boolean;
 }
 
-export type RegistrationStage = 
-  | 'idle' 
-  | 'validating' 
-  | 'authenticating' 
-  | 'saving_firestore' 
-  | 'publishing_items' 
+export type RegistrationStage =
+  | 'idle'
+  | 'validating'
+  | 'authenticating'
+  | 'uploading_media'
+  | 'saving_firestore'
+  | 'publishing_items'
   | 'complete';
+
+type OptionalDocKey =
+  | 'trade_license'
+  | 'business_reg'
+  | 'tax_cert'
+  | 'owner_id'
+  | 'supporting_doc';
+
+interface DocSlotState {
+  file: File | null;
+  name: string;
+  url: string;
+  fileId: string;
+}
+
+const EMPTY_SLOT: DocSlotState = { file: null, name: '', url: '', fileId: '' };
+
+const STEP_META = [
+  { step: 1, label: 'Business Info', icon: Store },
+  { step: 2, label: 'Branding', icon: Camera },
+  { step: 3, label: 'Contact', icon: Phone },
+  { step: 4, label: 'Location', icon: MapPin },
+  { step: 5, label: 'Owner ID', icon: ShieldCheck },
+  { step: 6, label: 'Documents', icon: FileText },
+] as const;
 
 export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> = ({
   onSuccess,
@@ -38,106 +116,174 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
   initialRole = 'restaurant',
   isEmbedded = false,
 }) => {
-  const { 
+  const {
     user,
-    setUser, 
-    addRestaurant, 
+    setUser,
+    addRestaurant,
     addShop,
-    addMenuItem, 
-    setActiveTab, 
-    currentLocation, 
+    addMenuItem,
+    setActiveTab,
+    currentLocation,
   } = useAppStore();
 
   const [activeStep, setActiveStep] = useState<number>(1);
   const totalSteps = 6;
-  
-  // Loading & Error states
+
+  // Progress & errors
   const [stage, setStage] = useState<RegistrationStage>('idle');
   const [errorBanner, setErrorBanner] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [showPassword, setShowPassword] = useState<boolean>(false);
 
-  // STEP 1: Business Identity & Login
+  // STEP 1 — Business Information
   const [businessName, setBusinessName] = useState('');
-  const [ownerName, setOwnerName] = useState('');
+  const [ownerName, setOwnerName] = useState(user?.displayName || '');
   const [role, setRole] = useState<'restaurant' | 'seller'>(initialRole);
-  const [businessCategory, setBusinessCategory] = useState('Traditional Ethiopian & Grill');
-  const [email, setEmail] = useState('');
+  const [businessCategory, setBusinessCategory] = useState(
+    initialRole === 'restaurant' ? 'Traditional & Grill' : 'General Retail'
+  );
+  const [description, setDescription] = useState('');
+  const [businessRegistrationNumber, setBusinessRegistrationNumber] = useState('');
+  const [email, setEmail] = useState(user?.email || '');
   const [password, setPassword] = useState('');
-  const [phone, setPhone] = useState('');
-  const [countryCode, setCountryCode] = useState<string>(currentLocation?.countryCode || 'ZA');
-  const [city, setCity] = useState<string>(currentLocation?.city || 'Johannesburg');
-  const [streetAddress, setStreetAddress] = useState('12 Commercial Market Street, Central');
 
-  // STEP 2: Operations & Service Options (Mandatory)
-  const [openingHours, setOpeningHours] = useState('08:00 - 22:30');
+  // STEP 2 — Branding (real Cloudflare R2 uploads with instant preview)
+  const [logoUrl, setLogoUrl] = useState('');
+  const [coverUrl, setCoverUrl] = useState('');
+  const [galleryImages, setGalleryImages] = useState<string[]>([]);
+  const [stagedLogoFile, setStagedLogoFile] = useState<File | null>(null);
+  const [stagedCoverFile, setStagedCoverFile] = useState<File | null>(null);
+  const [stagedGalleryFiles, setStagedGalleryFiles] = useState<File[]>([]);
+
+  // STEP 3 — Contact Information
+  const [phone, setPhone] = useState(user?.phone || '');
+  const [orderWhatsapp, setOrderWhatsapp] = useState(user?.whatsapp || '');
+  const [slipWhatsapp, setSlipWhatsapp] = useState('');
+  const [whatsappWelcomeNote, setWhatsappWelcomeNote] = useState(
+    'Welcome! Send your order list or payment slip here for quick confirmation.'
+  );
+  const [website, setWebsite] = useState('');
+  const [instagram, setInstagram] = useState('');
+  const [facebook, setFacebook] = useState('');
+  const [tiktok, setTiktok] = useState('');
+  const [twitter, setTwitter] = useState('');
+  const [youtube, setYoutube] = useState('');
+  const [openingHours, setOpeningHours] = useState('08:00 - 22:00');
+
+  // STEP 4 — Business Location & Fulfillment
+  const [countryCode, setCountryCode] = useState<string>(currentLocation?.countryCode || 'ZA');
+  const [region, setRegion] = useState<string>('');
+  const [city, setCity] = useState<string>(currentLocation?.city || '');
+  const [streetAddress, setStreetAddress] = useState('');
+  const [locationDetails, setLocationDetails] = useState('');
   const [deliveryRadius, setDeliveryRadius] = useState<number>(12);
   const [prepTimeMinutes, setPrepTimeMinutes] = useState<number>(20);
   const [minOrder, setMinOrder] = useState<number>(50);
   const [deliveryFee, setDeliveryFee] = useState<number>(25);
   const [hasDelivery, setHasDelivery] = useState<boolean>(true);
   const [hasTakeaway, setHasTakeaway] = useState<boolean>(true);
-  const [hasEatIn, setHasEatIn] = useState<boolean>(true);
+  const [hasEatIn, setHasEatIn] = useState<boolean>(false);
 
-  // STEP 3: WhatsApp Channels & Order Links (Mandatory)
-  const [orderWhatsapp, setOrderWhatsapp] = useState('');
-  const [slipWhatsapp, setSlipWhatsapp] = useState('');
-  const [whatsappWelcomeNote, setWhatsappWelcomeNote] = useState(
-    'Welcome! Send your item order list or attach your payment/deposit slip here for instant verification.'
+  // STEP 5 — Owner Identification (strictly private)
+  const [idCountryOfIssue, setIdCountryOfIssue] = useState<string>(
+    currentLocation?.country || 'South Africa'
   );
+  const [idType, setIdType] = useState<OwnerIdOptionValue>('NATIONAL_ID');
+  const [idNumber, setIdNumber] = useState('');
 
-  // STEP 4: Bank Account Payout Details (Mandatory)
-  const [bankName, setBankName] = useState('First National Bank (FNB)');
-  const [accountNumber, setAccountNumber] = useState('62839401923');
+  // STEP 6 — Optional Business Documents, Tax, Payout & Certification
+  const [taxNumber, setTaxNumber] = useState('');
+  const [supportingNotes, setSupportingNotes] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
   const [accountHolder, setAccountHolder] = useState('');
-  const [branchCode, setBranchCode] = useState('250655');
+  const [branchCode, setBranchCode] = useState('');
+  const [certifiedTruth, setCertifiedTruth] = useState<boolean>(false);
 
-  // STEP 5: Three Accepted Payment Methods (Mandatory)
-  const [paymentOption1, setPaymentOption1] = useState('Direct Bank Transfer / EFT');
-  const [paymentOption2, setPaymentOption2] = useState('FNB eWallet / Mobile Money');
-  const [paymentOption3, setPaymentOption3] = useState('Cash on Delivery / In-store');
+  const [docSlots, setDocSlots] = useState<Record<OptionalDocKey, DocSlotState>>({
+    trade_license: EMPTY_SLOT,
+    business_reg: EMPTY_SLOT,
+    tax_cert: EMPTY_SLOT,
+    owner_id: EMPTY_SLOT,
+    supporting_doc: EMPTY_SLOT,
+  });
+  const [uploadingDocKey, setUploadingDocKey] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
 
-  // STEP 6: Three Signature Launch Items & ID Verification (Mandatory)
-  const [item1Name, setItem1Name] = useState('Signature Braai Platter');
-  const [item1Price, setItem1Price] = useState<number>(145);
-  const [item1Category, setItem1Category] = useState('Signature Specials');
-  const [item1Desc, setItem1Desc] = useState('Flame-grilled boerewors, marinated short rib, chicken wings with chakalaka and pap.');
+  const resolveCountryName = (code: string) =>
+    INTERNATIONAL_COUNTRIES.find((c) => c.code === code)?.name || currentLocation?.country || code;
 
-  const [item2Name, setItem2Name] = useState('Flame Grilled Quarter Chicken');
-  const [item2Price, setItem2Price] = useState<number>(75);
-  const [item2Category, setItem2Category] = useState('Chef Favorites');
-  const [item2Desc, setItem2Desc] = useState('Basted with peri-peri marinade, served with fresh slap chips.');
+  const isSignedIn = Boolean(auth.currentUser);
 
-  const [item3Name, setItem3Name] = useState('Craft Malva Pudding');
-  const [item3Price, setItem3Price] = useState<number>(45);
-  const [item3Category, setItem3Category] = useState('Desserts & Beverages');
-  const [item3Desc, setItem3Desc] = useState('Warm caramelized sponge pudding served with vanilla bean custard.');
+  const handleOptionalDocPick = async (key: OptionalDocKey, file: File, label: string) => {
+    setUploadError(null);
+    setUploadSuccess(null);
+    if (!auth.currentUser) {
+      setDocSlots((prev) => ({
+        ...prev,
+        [key]: { file, name: file.name, url: '', fileId: '' },
+      }));
+      setUploadSuccess(`${label} attached — it will upload privately when you submit.`);
+      return;
+    }
+    setUploadingDocKey(key);
+    setUploadProgress(10);
+    const existing = docSlots[key];
+    const res = await cloudStorageService.replaceFile(
+      existing.fileId || existing.url || undefined,
+      file,
+      file.name,
+      'verification-documents',
+      { entityType: `business_reg_${key}`, onProgress: setUploadProgress }
+    );
+    setUploadingDocKey(null);
+    setUploadProgress(0);
+    if (!res.success || !res.url) {
+      setUploadError(res.error || `Could not upload ${label}. Please try again.`);
+      return;
+    }
+    setDocSlots((prev) => ({
+      ...prev,
+      [key]: { file: null, name: file.name, url: res.url!, fileId: res.fileId || '' },
+    }));
+    setUploadSuccess(`${label} uploaded privately.`);
+  };
 
-  // Branding & Verification
-  const [logoUrl, setLogoUrl] = useState('https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80');
-  const [coverUrl, setCoverUrl] = useState('https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=1200&q=80');
-  const [idNumber, setIdNumber] = useState('ZA-9408125089087');
-  const [taxNumber, setTaxNumber] = useState('TAX-ZA-893041');
-  const [certifiedTruth, setCertifiedTruth] = useState<boolean>(true);
+  const handleRemoveDocSlot = async (key: OptionalDocKey) => {
+    const slot = docSlots[key];
+    if ((slot.fileId || slot.url) && auth.currentUser) {
+      await cloudStorageService.deleteFile(slot.fileId || slot.url).catch(() => {});
+    }
+    setDocSlots((prev) => ({ ...prev, [key]: EMPTY_SLOT }));
+    setUploadSuccess(null);
+  };
 
-  // Preset 1-Tap Data
+  // Optional 1-tap sample presets (leaves sensitive ID/tax fields blank for real input)
   const applyPreset = (preset: 'ET' | 'ZA') => {
     setErrorBanner('');
     setFieldErrors({});
-
     if (preset === 'ET') {
       setRole('restaurant');
-      setCountryCode('ET');
-      setCity('Addis Ababa');
-      setStreetAddress('Bole Sub-City, Road 4, House 120');
       setBusinessName('Habesha Heritage Kitchen & Lounge');
       setOwnerName('Tewodros Kassahun');
       setBusinessCategory('Ethiopian Traditional & Buna');
-      setEmail(`habesha.${Date.now().toString().slice(-4)}@eabaymarket.com`);
-      setPassword('PartnerPass2026!');
+      setDescription('Authentic Ethiopian home-style platters, sizzling tibs, and freshly roasted buna coffee ceremony.');
+      if (!auth.currentUser) {
+        setEmail(`habesha.${Date.now().toString().slice(-4)}@example.com`);
+        setPassword('PartnerPass2026!');
+      }
       setPhone('+251 91 145 6789');
-
+      setOrderWhatsapp('+251 91 145 6789');
+      setSlipWhatsapp('+251 91 145 6789');
+      setWebsite('');
       setOpeningHours('07:30 - 23:00');
+      setCountryCode('ET');
+      setRegion('Addis Ababa');
+      setCity('Addis Ababa');
+      setStreetAddress('Bole Sub-City, Road 4, House 120');
+      setLocationDetails('Near Edna Mall roundabout');
       setDeliveryRadius(15);
       setPrepTimeMinutes(25);
       setMinOrder(200);
@@ -145,236 +291,168 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
       setHasDelivery(true);
       setHasTakeaway(true);
       setHasEatIn(true);
-
-      setOrderWhatsapp('+251 91 145 6789');
-      setSlipWhatsapp('+251 91 145 6789');
-      setWhatsappWelcomeNote('Welcome to Habesha Heritage! Send your order or CBE/Telebirr slip here for instant confirmation.');
-
+      setIdCountryOfIssue('Ethiopia');
+      setIdNumber('');
+      setTaxNumber('');
       setBankName('Commercial Bank of Ethiopia (CBE)');
-      setAccountNumber('1000293847192');
-      setAccountHolder('Habesha Heritage Kitchen PLC');
-      setBranchCode('1002 - Bole Branch');
-
-      setPaymentOption1('Telebirr Instant QR & Mobile');
-      setPaymentOption2('Commercial Bank of Ethiopia (CBE Birr)');
-      setPaymentOption3('Cash on Delivery / Pickup');
-
-      setItem1Name('Special Doro Wat & Injera Feast');
-      setItem1Price(380);
-      setItem1Category('Signature Specials');
-      setItem1Desc('Slow-cooked chicken in rich berbere stew, hardboiled egg, fresh teff injera, and ayib cottage cheese.');
-
-      setItem2Name('Sizzling Beef Tibs Platter');
-      setItem2Price(340);
-      setItem2Category('Chef Favorites');
-      setItem2Desc('Tender beef cubes sautéed with onions, rosemary, jalapeño peppers, and spiced kibe butter.');
-
-      setItem3Name('Traditional Buna Coffee Ceremony Set');
-      setItem3Price(120);
-      setItem3Category('Desserts & Beverages');
-      setItem3Desc('Freshly roasted authentic Ethiopian coffee served with frankincense aroma, popcorn, and kolo.');
-
-      setLogoUrl('https://images.unsplash.com/photo-1514933651103-005eec06c04b?auto=format&fit=crop&w=400&q=80');
-      setCoverUrl('https://images.unsplash.com/photo-1604382354936-07c5d9983bd3?auto=format&fit=crop&w=1200&q=80');
-      setIdNumber('ET-ID-992019482');
-      setTaxNumber('TIN-004928172');
-      setCertifiedTruth(true);
     } else {
-      setRole('restaurant');
+      setRole('seller');
+      setBusinessName('Mzansi Heritage Market');
+      setOwnerName('Sipho Ndlovu');
+      setBusinessCategory('Specialty Foods & Home Goods');
+      setDescription('Curated South African spices, artisan coffee, pantry staples, and handcrafted homeware.');
+      if (!auth.currentUser) {
+        setEmail(`mzansi.${Date.now().toString().slice(-4)}@example.com`);
+        setPassword('PartnerPass2026!');
+      }
+      setPhone('+27 82 555 0192');
+      setOrderWhatsapp('+27 82 555 0192');
+      setSlipWhatsapp('+27 82 555 0192');
+      setWebsite('');
+      setOpeningHours('09:00 - 19:00');
       setCountryCode('ZA');
+      setRegion('Gauteng');
       setCity('Johannesburg');
       setStreetAddress('45 7th Street, Melville');
-      setBusinessName('Mzansi Flame Braai & Smokehouse');
-      setOwnerName('Sipho Ndlovu');
-      setBusinessCategory('Flame Braai & Traditional Grill');
-      setEmail(`mzansi.${Date.now().toString().slice(-4)}@eabaymarket.com`);
-      setPassword('PartnerPass2026!');
-      setPhone('+27 82 000 0000');
-
-      setOpeningHours('10:00 - 22:30');
+      setLocationDetails('Opposite the corner bakery');
       setDeliveryRadius(12);
       setPrepTimeMinutes(20);
       setMinOrder(100);
       setDeliveryFee(35);
       setHasDelivery(true);
       setHasTakeaway(true);
-      setHasEatIn(true);
-
-      setOrderWhatsapp('+27 82 000 0000');
-      setSlipWhatsapp('+27 82 000 0000');
-      setWhatsappWelcomeNote('Welcome to Mzansi Flame! Order directly or upload your EFT deposit slip for instant service.');
-
+      setHasEatIn(false);
+      setIdCountryOfIssue('South Africa');
+      setIdNumber('');
+      setTaxNumber('');
       setBankName('First National Bank (FNB)');
-      setAccountNumber('62839401923');
-      setAccountHolder('Mzansi Smokehouse (Pty) Ltd');
-      setBranchCode('250655');
-
-      setPaymentOption1('FNB eWallet / Direct Transfer');
-      setPaymentOption2('Direct Bank Transfer / EFT');
-      setPaymentOption3('Cash on Delivery');
-
-      setItem1Name('Full Mzansi Braai Platter');
-      setItem1Price(195);
-      setItem1Category('Signature Specials');
-      setItem1Desc('Boerewors coil, flame short rib, spicy wings, chakalaka, steamed pap, and relish.');
-
-      setItem2Name('Peri-Peri Half Chicken');
-      setItem2Price(110);
-      setItem2Category('Chef Favorites');
-      setItem2Desc('Open-flame basted with Mozambique chili glaze and golden slap chips.');
-
-      setItem3Name('Traditional Malva Pudding');
-      setItem3Price(48);
-      setItem3Category('Desserts & Beverages');
-      setItem3Desc('Decadent apricot sponge drenched in warm caramel cream, served with custard.');
-
-      setLogoUrl('https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80');
-      setCoverUrl('https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=1200&q=80');
-      setIdNumber('ZA-9408125089087');
-      setTaxNumber('SARS-9827364102');
-      setCertifiedTruth(true);
     }
   };
 
-  // Validation function
-  const validateForm = (): boolean => {
+  const validateForm = (): { ok: boolean; normalizedWebsite: string; cleanSocials: Record<string, string> } => {
     const errors: Record<string, string> = {};
 
-    // 1. Business Identity
+    // Step 1: Business Info
     if (!businessName.trim() || businessName.trim().length < 2) {
       errors.businessName = 'Business name is required (at least 2 characters).';
     }
     if (!ownerName.trim() || ownerName.trim().length < 2) {
-      errors.ownerName = 'Owner / Manager full legal name is required.';
+      errors.ownerName = 'Owner / representative full name is required.';
     }
     if (!businessCategory.trim()) {
-      errors.businessCategory = 'Business category or cuisine type is required.';
+      errors.businessCategory = 'Please select or enter your business category.';
+    }
+    if (!description.trim() || description.trim().length < 10) {
+      errors.description = 'Please write a short description of your business (at least 10 characters).';
     }
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email.trim() || !emailRegex.test(email.trim())) {
-      errors.email = 'Please provide a valid business email address.';
+    const effectiveEmail = (auth.currentUser?.email || email).trim();
+    if (!effectiveEmail || !emailRegex.test(effectiveEmail)) {
+      errors.email = 'Please enter a valid email address.';
     }
-    if (!password || password.length < 6) {
+    if (!auth.currentUser && (!password || password.length < 6)) {
       errors.password = 'Password must be at least 6 characters.';
     }
+
+    // Step 3: Contact Info
     if (!phone.trim() || phone.trim().length < 7) {
       errors.phone = 'Valid business phone number is required.';
     }
+    const normalizedWebsite = normalizeSafeExternalUrl(website);
+    if (normalizedWebsite === null) {
+      errors.website = 'Enter a valid website URL (e.g. https://yourbusiness.com).';
+    }
+    const { links: cleanSocials, errors: socialErrors } = sanitizeSocialLinks({
+      instagram,
+      facebook,
+      tiktok,
+      twitter,
+      youtube,
+    });
+    if (Object.keys(socialErrors).length > 0) {
+      errors.socialLinks = Object.values(socialErrors)[0];
+    }
+
+    // Step 4: Location
     if (!city.trim()) {
-      errors.city = 'City location is required.';
+      errors.city = 'City is required.';
     }
-
-    // 2. Service Options (Mandatory)
+    if (!streetAddress.trim()) {
+      errors.streetAddress = 'Street address is required.';
+    }
     if (!hasDelivery && !hasTakeaway && !hasEatIn) {
-      errors.serviceOptions = 'You must enable at least one service option (Delivery, Takeaway, or Dine-in).';
-    }
-    if (deliveryRadius <= 0) {
-      errors.deliveryRadius = 'Delivery radius must be greater than 0 km.';
-    }
-    if (prepTimeMinutes <= 0) {
-      errors.prepTimeMinutes = 'Estimated preparation time must be greater than 0 minutes.';
+      errors.serviceOptions = 'Select at least one fulfillment option.';
     }
 
-    // 3. WhatsApp Order Links (Mandatory)
-    const cleanOrderPhone = orderWhatsapp.replace(/[^0-9]/g, '');
-    if (!cleanOrderPhone || cleanOrderPhone.length < 8) {
-      errors.orderWhatsapp = 'Valid WhatsApp order line is required (including country code).';
-    }
-    const cleanSlipPhone = slipWhatsapp.replace(/[^0-9]/g, '');
-    if (!cleanSlipPhone || cleanSlipPhone.length < 8) {
-      errors.slipWhatsapp = 'Valid WhatsApp payment slip receive line is required.';
+    // Step 5: Owner ID (International, private)
+    const idErr = validateInternationalIdNumber(idNumber);
+    if (idErr) {
+      errors.idNumber = idErr;
     }
 
-    // 4. Banking Details (Mandatory)
-    if (!bankName.trim()) {
-      errors.bankName = 'Bank or Mobile Money institution name is required.';
-    }
-    if (!accountNumber.trim() || accountNumber.trim().length < 5) {
-      errors.accountNumber = 'Valid account or till number is required (at least 5 digits).';
-    }
-    const finalAccountHolder = accountHolder.trim() || ownerName.trim();
-    if (!finalAccountHolder) {
-      errors.accountHolder = 'Bank account holder legal name is required.';
-    }
-
-    // 5. Payment Options (Mandatory)
-    if (!paymentOption1.trim() || !paymentOption2.trim() || !paymentOption3.trim()) {
-      errors.paymentOptions = 'All three accepted payment options must be specified.';
-    }
-
-    // 6. Signature Items (Mandatory)
-    if (!item1Name.trim() || item1Price <= 0) {
-      errors.item1 = 'Item 1 must have a name and price greater than 0.';
-    }
-    if (!item2Name.trim() || item2Price <= 0) {
-      errors.item2 = 'Item 2 must have a name and price greater than 0.';
-    }
-    if (!item3Name.trim() || item3Price <= 0) {
-      errors.item3 = 'Item 3 must have a name and price greater than 0.';
-    }
-
-    // Legal
+    // Step 6: Certification
     if (!certifiedTruth) {
-      errors.certifiedTruth = 'You must certify the accuracy of your business registration details.';
+      errors.certifiedTruth = 'Please confirm that your submitted details are accurate.';
     }
 
     setFieldErrors(errors);
 
     if (Object.keys(errors).length > 0) {
-      // Find which step has errors and jump there
-      if (errors.businessName || errors.ownerName || errors.email || errors.password || errors.phone || errors.businessCategory || errors.city) {
+      if (
+        errors.businessName ||
+        errors.ownerName ||
+        errors.businessCategory ||
+        errors.description ||
+        errors.email ||
+        errors.password
+      ) {
         setActiveStep(1);
-        setErrorBanner('Please fix the highlighted errors in Step 1 (Business Identity & Credentials).');
-      } else if (errors.serviceOptions || errors.deliveryRadius || errors.prepTimeMinutes) {
-        setActiveStep(2);
-        setErrorBanner('Please fix the highlighted errors in Step 2 (Service Options).');
-      } else if (errors.orderWhatsapp || errors.slipWhatsapp) {
+        setErrorBanner('Please complete the required fields in Step 1 (Business Information).');
+      } else if (errors.phone || errors.website || errors.socialLinks) {
         setActiveStep(3);
-        setErrorBanner('Please fix the highlighted errors in Step 3 (WhatsApp Channels).');
-      } else if (errors.bankName || errors.accountNumber || errors.accountHolder) {
+        setErrorBanner('Please fix the highlighted fields in Step 3 (Contact Information).');
+      } else if (errors.city || errors.streetAddress || errors.serviceOptions) {
         setActiveStep(4);
-        setErrorBanner('Please fix the highlighted errors in Step 4 (Bank Account Details).');
-      } else if (errors.paymentOptions) {
+        setErrorBanner('Please complete the required fields in Step 4 (Business Location).');
+      } else if (errors.idNumber) {
         setActiveStep(5);
-        setErrorBanner('Please specify all three accepted payment options in Step 5.');
-      } else if (errors.item1 || errors.item2 || errors.item3 || errors.certifiedTruth) {
+        setErrorBanner('Please enter your owner identification details in Step 5.');
+      } else {
         setActiveStep(6);
-        setErrorBanner('Please fix the highlighted errors in Step 6 (Signature Items & Verification).');
+        setErrorBanner('Please confirm accuracy in Step 6 before submitting.');
       }
-      return false;
+      return { ok: false, normalizedWebsite: '', cleanSocials: {} };
     }
 
     setErrorBanner('');
-    return true;
+    return { ok: true, normalizedWebsite: normalizedWebsite || '', cleanSocials };
   };
 
-  // Submission handler with robust Firestore writes
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
-    if (!validateForm()) {
-      return;
-    }
+    const validation = validateForm();
+    if (!validation.ok) return;
 
     setStage('validating');
     setErrorBanner('');
 
     try {
-      // 1. Authenticate strictly with real Firebase Authentication (no synthetic fallback UIDs)
+      // 1. Ensure real Firebase Auth session
       setStage('authenticating');
       let firebaseUser = auth.currentUser;
-      let isNewFirebaseAccount = false;
+      let isNewAccount = false;
+      const cleanEmail = (firebaseUser?.email || email).trim();
 
       if (!firebaseUser) {
         try {
-          const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-          firebaseUser = userCredential.user;
-          isNewFirebaseAccount = true;
-          await updateProfile(firebaseUser, { displayName: businessName.trim() });
+          const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+          firebaseUser = cred.user;
+          isNewAccount = true;
+          await updateProfile(firebaseUser, { displayName: businessName.trim() }).catch(() => {});
         } catch (authError: any) {
           if (authError?.code === 'auth/email-already-in-use') {
-            const signinCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-            firebaseUser = signinCredential.user;
+            const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+            firebaseUser = cred.user;
           } else {
             throw authError;
           }
@@ -382,256 +460,263 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
       }
 
       if (!firebaseUser?.uid) {
-        throw new Error('Firebase authentication failed to return a valid user ID.');
+        throw new Error('Authentication failed to return a valid user session.');
       }
 
       const uid = firebaseUser.uid;
-      if (isNewFirebaseAccount) {
-        await sendEmailVerification(firebaseUser).catch((verErr) => {
-          console.warn('Email verification dispatch note:', verErr);
-        });
+      if (isNewAccount) {
+        await sendEmailVerification(firebaseUser).catch(() => {});
       }
 
-      // 2. Prepare Structured Data
-      setStage('saving_firestore');
-
-      const finalAccountHolder = accountHolder.trim() || ownerName.trim();
       const restaurantId = `rest-${uid}`;
       const shopId = `shop-${uid}`;
+      const targetBusinessId = role === 'restaurant' ? restaurantId : shopId;
+      const countryName = resolveCountryName(countryCode);
+      const effectiveWhatsapp = (orderWhatsapp || phone).trim();
+      const effectiveSlipWhatsapp = (slipWhatsapp || effectiveWhatsapp).trim();
 
-      const acceptedPaymentMethods: BusinessPaymentMethod[] = [
-        {
-          id: 'pm-1',
-          providerId: countryCode === 'ET' ? 'telebirr' : (countryCode === 'KE' ? 'mpesa' : (countryCode === 'ZA' ? 'fnb' : 'bank_transfer')),
-          name: paymentOption1.trim(),
-          type: countryCode === 'ET' || countryCode === 'KE' ? 'mobile_money' : 'bank_transfer',
-          isActive: true,
-          isEnabled: true,
-          accountHolder: finalAccountHolder,
-          accountNumber: accountNumber.trim(),
-          bankName: bankName.trim(),
-          branchCode: branchCode.trim(),
-          whatsapp: slipWhatsapp.trim(),
-          instructions: `Direct transfer to store • Send slip to WhatsApp: ${slipWhatsapp.trim()}`
-        },
-        {
-          id: 'pm-2',
-          providerId: countryCode === 'ET' ? 'cbe_birr' : (countryCode === 'ZA' ? 'fnb' : 'bank_transfer'),
-          name: paymentOption2.trim(),
-          type: 'bank_transfer',
-          isActive: true,
-          isEnabled: true,
-          accountHolder: finalAccountHolder,
-          accountNumber: accountNumber.trim(),
-          bankName: bankName.trim(),
-          branchCode: branchCode.trim(),
-          whatsapp: slipWhatsapp.trim(),
-          instructions: `Send payment receipt / deposit slip to WhatsApp: ${slipWhatsapp.trim()}`
-        },
-        {
-          id: 'pm-3',
-          providerId: 'cash_on_delivery',
-          name: paymentOption3.trim(),
-          type: 'cash',
-          isActive: true,
-          isEnabled: true,
-          instructions: 'Collected on delivery or at in-store pickup counter'
-        },
-        {
-          id: 'pm-bank-direct',
-          providerId: 'bank_transfer',
-          name: 'Direct Bank Transfer / EFT',
-          type: 'bank_transfer',
-          isActive: true,
-          isEnabled: true,
-          accountHolder: finalAccountHolder,
-          accountNumber: accountNumber.trim(),
-          bankName: bankName.trim(),
-          branchCode: branchCode.trim(),
-          whatsapp: slipWhatsapp.trim(),
-          instructions: `Send payment slip to WhatsApp: ${slipWhatsapp.trim()}`
+      // 2. Upload any staged branding images & gallery photos to Cloudflare R2
+      setStage('uploading_media');
+      let resolvedLogoUrl = logoUrl;
+      let resolvedCoverUrl = coverUrl;
+      const resolvedGallery: string[] = [...galleryImages];
+
+      if (stagedLogoFile) {
+        const upLogo = await cloudStorageService.uploadFile(
+          stagedLogoFile,
+          stagedLogoFile.name,
+          role === 'restaurant' ? 'restaurant-images' : 'business-banners',
+          { entityId: targetBusinessId, entityType: 'business_reg_logo', onProgress: setUploadProgress }
+        );
+        if (!upLogo.success || !upLogo.url) {
+          throw new Error(upLogo.error || 'Could not upload store logo. Please try again.');
         }
-      ];
+        resolvedLogoUrl = upLogo.url;
+        setLogoUrl(upLogo.url);
+        setStagedLogoFile(null);
+      }
+
+      if (stagedCoverFile) {
+        const upCover = await cloudStorageService.uploadFile(
+          stagedCoverFile,
+          stagedCoverFile.name,
+          'business-banners',
+          { entityId: targetBusinessId, entityType: 'business_reg_cover', onProgress: setUploadProgress }
+        );
+        if (!upCover.success || !upCover.url) {
+          throw new Error(upCover.error || 'Could not upload cover banner. Please try again.');
+        }
+        resolvedCoverUrl = upCover.url;
+        setCoverUrl(upCover.url);
+        setStagedCoverFile(null);
+      }
+
+      if (stagedGalleryFiles.length > 0) {
+        for (const f of stagedGalleryFiles) {
+          const upPhoto = await cloudStorageService.uploadFile(
+            f,
+            f.name,
+            role === 'restaurant' ? 'restaurant-images' : 'business-banners',
+            { entityId: targetBusinessId, entityType: 'business_reg_gallery', onProgress: setUploadProgress }
+          );
+          if (!upPhoto.success || !upPhoto.url) {
+            throw new Error(upPhoto.error || `Could not upload "${f.name}". Please try again.`);
+          }
+          resolvedGallery.push(upPhoto.url);
+        }
+        setGalleryImages(resolvedGallery);
+        setStagedGalleryFiles([]);
+      }
+
+      // 3. Upload any staged optional compliance documents privately
+      const DOC_LABELS: Record<OptionalDocKey, string> = {
+        trade_license: 'Commercial Trade License',
+        business_reg: 'Business Registration Certificate',
+        tax_cert: 'Tax Identification Certificate',
+        owner_id: 'Owner Identification Document',
+        supporting_doc: 'Supporting Business Document',
+      };
+      const uploadedPrivateDocs: Array<{
+        id: string;
+        type: string;
+        name: string;
+        url: string;
+        fileId?: string;
+        status: 'PENDING';
+        uploadedAt: number;
+      }> = [];
+
+      for (const key of Object.keys(docSlots) as OptionalDocKey[]) {
+        const slot = docSlots[key];
+        if (slot.url) {
+          uploadedPrivateDocs.push({
+            id: slot.fileId || `doc-${key}-${Date.now()}`,
+            type: DOC_LABELS[key],
+            name: slot.name,
+            url: slot.url,
+            fileId: slot.fileId || undefined,
+            status: 'PENDING',
+            uploadedAt: Date.now(),
+          });
+        } else if (slot.file) {
+          const upDoc = await cloudStorageService.uploadFile(
+            slot.file,
+            slot.file.name,
+            'verification-documents',
+            { entityId: targetBusinessId, entityType: `business_reg_${key}`, onProgress: setUploadProgress }
+          );
+          if (!upDoc.success || !upDoc.url) {
+            throw new Error(
+              upDoc.error || `Could not upload ${DOC_LABELS[key]}. You can remove it and submit without it.`
+            );
+          }
+          uploadedPrivateDocs.push({
+            id: upDoc.fileId || `doc-${key}-${Date.now()}`,
+            type: DOC_LABELS[key],
+            name: slot.file.name,
+            url: upDoc.url,
+            fileId: upDoc.fileId,
+            status: 'PENDING',
+            uploadedAt: Date.now(),
+          });
+        }
+      }
+
+      // 4. Build PUBLIC catalog docs (NO sensitive ID numbers, tax numbers, or private doc URLs)
+      setStage('saving_firestore');
+      const fullAddress = locationDetails.trim()
+        ? `${streetAddress.trim()} (${locationDetails.trim()})`
+        : streetAddress.trim();
 
       const locationData: LocationData = {
-        country: countryCode === 'ET' ? 'Ethiopia' : 'South Africa',
+        country: countryName,
         countryCode,
+        region: region.trim() || city.trim(),
         city: city.trim(),
-        address: streetAddress.trim(),
+        address: fullAddress,
         addressLine1: streetAddress.trim(),
-        coordinates: countryCode === 'ET' ? { lat: 9.0249, lng: 38.7469 } : { lat: -26.2041, lng: 28.0473 }
+        coordinates:
+          countryCode === 'ET'
+            ? { lat: 9.0249, lng: 38.7469 }
+            : { lat: -26.2041, lng: 28.0473 },
       };
 
-      // User Record
-      const userProfile = {
-        uid,
-        email: email.trim(),
-        displayName: businessName.trim(),
-        name: ownerName.trim(),
-        phone: phone.trim(),
-        role,
-        status: 'APPLICATION_RECEIVED',
-        businessType: businessCategory.trim(),
-        businessName: businessName.trim(),
-        preferredLanguage: countryCode === 'ET' ? 'am' : 'en',
-        profileCompleted: true,
-        createdAt: Date.now(),
-        photoURL: logoUrl || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80',
-        businessId: role === 'restaurant' ? restaurantId : shopId
+      const hasInitialBank = Boolean(bankName.trim() && accountNumber.trim());
+      const resolvedCurrency = countryCode === 'ET' ? 'ETB' : countryCode === 'ZA' ? 'ZAR' : 'USD';
+      const initialPaymentConfig = {
+        ...createEmptyMerchantPaymentConfig({
+          merchantId: targetBusinessId,
+          merchantType: role === 'restaurant' ? 'RESTAURANT' : 'SHOP',
+          ownerId: uid,
+          merchantName: businessName.trim(),
+          currency: resolvedCurrency,
+          whatsapp: effectiveSlipWhatsapp,
+        }),
+        bankTransfer: {
+          enabled: hasInitialBank,
+          bankName: bankName.trim(),
+          accountHolder: accountHolder.trim() || ownerName.trim(),
+          accountNumber: accountNumber.trim(),
+          branchCode: branchCode.trim(),
+          instructions: hasInitialBank
+            ? `Direct transfer to store • Send slip to WhatsApp: ${effectiveSlipWhatsapp}`
+            : '',
+        },
+        cash: {
+          enabled: true,
+          allowCollection: true,
+          allowDelivery: true,
+          instructions: 'Collected on delivery or at in-store counter',
+        },
       };
 
-      // Restaurant Record
+      // Non-sensitive summary safe for public catalog doc (bank account numbers go ONLY in merchantPaymentMethods)
+      const paymentSettings = buildPublicPaymentSummary(initialPaymentConfig);
+
       const newRestaurant: Restaurant = {
         id: restaurantId,
-        slug: businessName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        slug: businessName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
         ownerId: uid,
         ownerName: ownerName.trim(),
         name: businessName.trim(),
-        email: email.trim(),
+        email: cleanEmail,
         phone: phone.trim(),
-        whatsapp: orderWhatsapp.trim(),
-        orderWhatsapp: orderWhatsapp.trim(),
-        customerSupportWhatsapp: slipWhatsapp.trim(),
-        description: `${businessName.trim()} - Top rated ${businessCategory.trim()} in ${city.trim()}. Verified client partner.`,
-        cuisine: [businessCategory.trim(), countryCode === 'ET' ? 'Ethiopian' : 'African Grill', 'Signature'],
-        logoUrl: logoUrl || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80',
-        coverUrl: coverUrl || 'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=1200&q=80',
+        whatsapp: effectiveWhatsapp,
+        orderWhatsapp: effectiveWhatsapp,
+        customerSupportWhatsapp: effectiveSlipWhatsapp,
+        website: validation.normalizedWebsite || '',
+        socialLinks: validation.cleanSocials,
+        description: description.trim(),
+        cuisine: [businessCategory.trim(), countryName],
+        logoUrl: resolvedLogoUrl || '',
+        coverUrl: resolvedCoverUrl || '',
+        galleryImages: resolvedGallery,
         rating: 5.0,
-        reviewCount: 1,
-        deliveryFee,
-        minOrder,
-        deliveryRadius,
-        deliveryTimeMin: prepTimeMinutes,
-        deliveryTimeMax: prepTimeMinutes + 20,
-        isOpen: true,
-        isPublished: true,
+        reviewCount: 0,
+        deliveryFee: Number(deliveryFee) || 0,
+        minOrder: Number(minOrder) || 0,
+        deliveryRadius: Number(deliveryRadius) || 12,
+        deliveryTimeMin: Number(prepTimeMinutes) || 20,
+        deliveryTimeMax: (Number(prepTimeMinutes) || 20) + 20,
+        isOpen: false,
+        isPublished: false,
         openingHours: openingHours.trim(),
         location: locationData,
-        country: countryCode === 'ET' ? 'Ethiopia' : 'South Africa',
+        country: countryName,
         countryCode,
+        region: region.trim() || city.trim(),
         city: city.trim(),
         status: 'APPLICATION_RECEIVED',
         hasDelivery,
         hasTakeaway,
         hasEatIn,
-        takeawayEstimatedPrepTime: prepTimeMinutes,
-        paymentSettings: {
-          currency: countryCode === 'ET' ? 'ETB' : 'ZAR',
-          whatsapp: slipWhatsapp.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-          acceptCashOnDelivery: true,
-          acceptCardOnline: false,
-          acceptBankTransfer: true,
-          bankTransferDetails: {
-            bankName: bankName.trim(),
-            accountName: finalAccountHolder,
-            accountNumber: accountNumber.trim(),
-            branch: branchCode.trim()
-          },
-          acceptedMethods: acceptedPaymentMethods
-        },
-        verificationDocuments: [
-          {
-            id: 'doc-gov-id',
-            type: 'NATIONAL_ID',
-            name: `ID / License (${idNumber.trim()})`,
-            status: 'PENDING',
-            uploadedAt: Date.now()
-          }
-        ],
-        createdAt: Date.now()
+        takeawayEstimatedPrepTime: Number(prepTimeMinutes) || 20,
+        paymentSettings,
+        createdAt: Date.now(),
       };
 
-      // Shop Record (if role is seller)
       const newShop: Shop = {
         id: shopId,
         ownerId: uid,
         ownerName: ownerName.trim(),
         name: businessName.trim(),
-        logoUrl: logoUrl || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80',
-        coverUrl: coverUrl || 'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=1200&q=80',
-        email: email.trim(),
+        logoUrl: resolvedLogoUrl || '',
+        coverUrl: resolvedCoverUrl || '',
+        galleryImages: resolvedGallery,
+        email: cleanEmail,
         phone: phone.trim(),
-        whatsapp: orderWhatsapp.trim(),
-        country: countryCode === 'ET' ? 'Ethiopia' : 'South Africa',
+        whatsapp: effectiveWhatsapp,
+        website: validation.normalizedWebsite || '',
+        socialLinks: validation.cleanSocials,
+        country: countryName,
         countryCode,
-        region: city.trim(),
+        region: region.trim() || city.trim(),
         city: city.trim(),
-        address: streetAddress.trim(),
-        description: `${businessName.trim()} - Marketplace merchant in ${city.trim()}.`,
+        address: fullAddress,
+        description: description.trim(),
         category: businessCategory.trim(),
         status: 'APPLICATION_RECEIVED',
         rating: 5.0,
-        reviewCount: 1,
-        isOpen: true,
-        isPublished: true,
+        reviewCount: 0,
+        isOpen: false,
+        isPublished: false,
+        openingHours: openingHours.trim(),
         hasDelivery,
         hasPickup: hasTakeaway,
-        minOrder,
-        deliveryFee,
-        deliveryRadius,
-        pickupEstimatedPrepTime: prepTimeMinutes,
+        minOrder: Number(minOrder) || 0,
+        deliveryFee: Number(deliveryFee) || 0,
+        deliveryRadius: Number(deliveryRadius) || 12,
+        pickupEstimatedPrepTime: Number(prepTimeMinutes) || 20,
+        paymentSettings,
         createdAt: Date.now(),
-        paymentSettings: {
-          currency: countryCode === 'ET' ? 'ETB' : 'ZAR',
-          whatsapp: slipWhatsapp.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-          acceptCashOnDelivery: true,
-          acceptCardOnline: false,
-          acceptBankTransfer: true,
-          bankTransferDetails: {
-            bankName: bankName.trim(),
-            accountName: finalAccountHolder,
-            accountNumber: accountNumber.trim(),
-            branch: branchCode.trim()
-          },
-          acceptedMethods: acceptedPaymentMethods
-        }
       };
 
-      // 3. Signature Items
-      setStage('publishing_items');
-      const menuItemsToAdd: MenuItem[] = [
-        {
-          id: `item-1-${Date.now()}`,
-          restaurantId,
-          name: item1Name.trim(),
-          price: Number(item1Price) || 120,
-          description: item1Desc.trim(),
-          category: item1Category.trim() || 'Signature Specials',
-          isAvailable: true,
-          imageUrl: 'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=600&q=80',
-          prepTimeMinutes
-        },
-        {
-          id: `item-2-${Date.now()}`,
-          restaurantId,
-          name: item2Name.trim(),
-          price: Number(item2Price) || 85,
-          description: item2Desc.trim(),
-          category: item2Category.trim() || 'Chef Favorites',
-          isAvailable: true,
-          imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=600&q=80',
-          prepTimeMinutes
-        },
-        {
-          id: `item-3-${Date.now()}`,
-          restaurantId,
-          name: item3Name.trim(),
-          price: Number(item3Price) || 45,
-          description: item3Desc.trim(),
-          category: item3Category.trim() || 'Desserts & Beverages',
-          isAvailable: true,
-          imageUrl: 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=600&q=80',
-          prepTimeMinutes: 10
-        }
-      ];
+      const updatedRoles = mergeRolesArray(useAppStore.getState().user?.roles, role);
+      const roleSpecificIdPatch =
+        role === 'restaurant' ? { restaurantId } : { shopId };
 
-      // 4. Persist to Firestore BEFORE marking registration complete or updating local state
       const persistedUserProfile = await upsertFirebaseUserProfile(firebaseUser, {
-        email: email.trim(),
+        email: cleanEmail,
         displayName: businessName.trim(),
         name: ownerName.trim(),
         phone: phone.trim(),
@@ -641,66 +726,154 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
         businessName: businessName.trim(),
         preferredLanguage: countryCode === 'ET' ? 'am' : 'en',
         profileCompleted: true,
-        photoURL: userProfile.photoURL,
-        businessId: role === 'restaurant' ? restaurantId : shopId,
+        ...(resolvedLogoUrl ? { photoURL: resolvedLogoUrl } : {}),
+        businessId: targetBusinessId,
+        isOpen: false,
       });
 
-      const restRef = doc(db, 'restaurants', restaurantId);
+      await setDoc(
+        doc(db, 'users', uid),
+        {
+          role,
+          activeRole: role,
+          roles: updatedRoles,
+          accountType: 'business',
+          ...roleSpecificIdPatch,
+        },
+        { merge: true }
+      );
+
+      const restRef = role === 'restaurant' ? doc(db, 'restaurants', restaurantId) : null;
       const shopRef = role === 'seller' ? doc(db, 'shops', shopId) : null;
       const [restSnap, shopSnap] = await Promise.all([
-        getDoc(restRef),
+        restRef ? getDoc(restRef) : Promise.resolve(null),
         shopRef ? getDoc(shopRef) : Promise.resolve(null),
       ]);
 
       const batch = writeBatch(db);
-      if (restSnap.exists()) {
-        const { createdAt: _omitCreated, ...restPatch } = newRestaurant as any;
-        batch.set(restRef, restPatch, { merge: true });
-      } else {
-        batch.set(restRef, newRestaurant);
-      }
-
-      if (shopRef && shopSnap) {
-        if (shopSnap.exists()) {
-          const { createdAt: _omitShopCreated, ...shopPatch } = newShop as any;
-          batch.set(shopRef, shopPatch, { merge: true });
+      if (restRef && restSnap) {
+        if (restSnap.exists()) {
+          const { createdAt: _omitCreated, ...restPatch } = newRestaurant as any;
+          batch.set(restRef, stripUndefinedFields(restPatch), { merge: true });
         } else {
-          batch.set(shopRef, newShop);
+          batch.set(restRef, stripUndefinedFields(newRestaurant));
         }
       }
-
-      for (const item of menuItemsToAdd) {
-        batch.set(doc(db, 'menuItems', item.id), {
-          ...item,
-          ownerId: uid,
-        });
+      if (shopRef && shopSnap) {
+        if (shopSnap.exists()) {
+          const { createdAt: _omitCreated, ...shopPatch } = newShop as any;
+          batch.set(shopRef, stripUndefinedFields(shopPatch), { merge: true });
+        } else {
+          batch.set(shopRef, stripUndefinedFields(newShop));
+        }
       }
-
       await batch.commit();
 
-      void syncSupabaseAuthClaim(firebaseUser);
+      // Persist independent payment config to merchantPaymentMethods/{targetBusinessId}
+      // so Admin Payment Management and Checkout immediately see the seller's real details
+      await saveMerchantPaymentConfig(initialPaymentConfig).catch((payErr) => {
+        console.warn('Could not save initial merchant payment config:', payErr);
+      });
 
-      // 5. Update App Store only after Firebase Auth + Firestore writes succeeded
-      setUser(persistedUserProfile);
-      addRestaurant(newRestaurant);
-      if (role === 'seller') {
-        addShop(newShop);
+      // 5. Store PRIVATE identification, optional tax/reg numbers & docs strictly in users/{uid}/private/business
+      await setDoc(
+        doc(db, 'users', uid, 'private', 'business'),
+        stripUndefinedFields({
+          id: targetBusinessId,
+          businessId: targetBusinessId,
+          businessType: role === 'restaurant' ? 'RESTAURANT' : 'SELLER',
+          businessName: businessName.trim(),
+          category: businessCategory.trim(),
+          description: description.trim(),
+          location: city.trim(),
+          country: countryName,
+          countryCode,
+          phone: phone.trim(),
+          whatsapp: effectiveWhatsapp,
+          email: cleanEmail,
+          website: validation.normalizedWebsite || '',
+          socialLinks: validation.cleanSocials,
+          openingHours: openingHours.trim(),
+          logoUrl: resolvedLogoUrl || '',
+          coverUrl: resolvedCoverUrl || '',
+          galleryImages: resolvedGallery,
+          businessRegistrationNumber: businessRegistrationNumber.trim() || null,
+          ownerFullName: ownerName.trim(),
+          idCountryOfIssue,
+          idType,
+          idNumber: idNumber.trim(),
+          taxNumber: taxNumber.trim() || null,
+          supportingNotes: supportingNotes.trim() || null,
+          verificationDocuments: uploadedPrivateDocs,
+          verificationStatus: 'pending',
+          publishingEnabled: false,
+          submittedAt: Date.now(),
+          updatedAt: Date.now(),
+        }),
+        { merge: true }
+      );
+
+      // 6. Submit to persistent backend admin verification queue
+      setStage('publishing_items');
+      const serverSync = await submitBusinessVerificationToServer({
+        businessId: targetBusinessId,
+        businessType: role === 'restaurant' ? 'RESTAURANT' : 'SELLER',
+        businessName: businessName.trim(),
+        ownerName: ownerName.trim(),
+        email: cleanEmail,
+        phone: phone.trim(),
+        country: countryName,
+        countryCode,
+        region: region.trim() || city.trim(),
+        city: city.trim(),
+        address: fullAddress,
+        businessRegistrationNumber: businessRegistrationNumber.trim() || undefined,
+        idCountryOfIssue,
+        idType,
+        idNumber: idNumber.trim(),
+        taxNumber: taxNumber.trim() || undefined,
+        supportingNotes: supportingNotes.trim() || undefined,
+        logoUrl: resolvedLogoUrl || undefined,
+        coverUrl: resolvedCoverUrl || undefined,
+        documents: uploadedPrivateDocs.map((d) => ({
+          id: d.id,
+          type: d.type,
+          name: d.name,
+          url: d.url,
+          fileId: d.fileId,
+          uploadedAt: d.uploadedAt,
+        })),
+      });
+
+      setUser({
+        ...persistedUserProfile,
+        role,
+        activeRole: role,
+        roles: updatedRoles,
+        ...roleSpecificIdPatch,
+      });
+      if (role === 'restaurant') {
+        addRestaurant(newRestaurant, { skipRemoteWrite: true });
+      } else {
+        addShop(newShop, { skipRemoteWrite: true });
       }
-      for (const item of menuItemsToAdd) {
-        addMenuItem(item);
+
+      if (!serverSync.ok) {
+        setErrorBanner(
+          `Your business profile and private documents were saved to Firestore, but syncing to the admin verification queue failed: ${serverSync.error || 'Server rejected submission.'}`
+        );
+        setStage('idle');
+        return;
       }
 
       setStage('complete');
-
-      // Call onSuccess callback or switch tabs directly into merchant dashboard
       setTimeout(() => {
         if (onSuccess) {
-          onSuccess(restaurantId);
+          onSuccess(targetBusinessId);
         } else {
-          setActiveTab('business_dashboard');
+          setActiveTab(role === 'restaurant' ? 'restaurant_dashboard' : 'seller_dashboard');
         }
-      }, 500);
-
+      }, 450);
     } catch (err: any) {
       console.error('Business Registration Error:', err);
       setErrorBanner(formatFirebaseAuthError(err));
@@ -708,57 +881,49 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
     }
   };
 
-  const getCleanOrderUrl = () => {
-    const clean = orderWhatsapp.replace(/[^0-9]/g, '');
-    return `https://wa.me/${clean}?text=${encodeURIComponent(whatsappWelcomeNote)}`;
-  };
-
-  const getCleanSlipUrl = () => {
-    const clean = slipWhatsapp.replace(/[^0-9]/g, '');
-    return `https://wa.me/${clean}?text=${encodeURIComponent('Hello, I am sending my payment deposit slip.')}`;
-  };
+  const previewOrderWa = buildSafeWhatsAppUrl(orderWhatsapp, whatsappWelcomeNote);
+  const previewSlipWa = buildSafeWhatsAppUrl(
+    slipWhatsapp || orderWhatsapp,
+    'Hello, I am sending my payment slip for confirmation.'
+  );
+  const selectedIdPlaceholder =
+    OWNER_ID_TYPE_OPTIONS.find((o) => o.value === idType)?.placeholder ||
+    'Enter your government-issued ID number';
 
   return (
-    <div className={`w-full bg-white flex flex-col ${isEmbedded ? '' : 'h-full max-h-[85vh]'}`}>
-      
-      {/* 1-Tap Quick Fill Presets Bar */}
-      <div className="bg-amber-50 px-4 sm:px-6 py-2.5 border-b border-amber-200/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+    <div className={`w-full bg-white flex flex-col ${isEmbedded ? '' : 'h-full max-h-[88vh]'}`}>
+      {/* Quick Fill Bar */}
+      <div className="bg-amber-50/90 px-4 sm:px-6 py-2.5 border-b border-amber-200/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-amber-600 animate-pulse" />
-          <span className="text-xs font-black text-amber-950">Quick 1-Tap Verified Presets:</span>
-          <span className="text-[11px] text-amber-800 hidden md:inline">Instantly fill all mandatory fields</span>
+          <Sparkles className="w-4 h-4 text-amber-600" />
+          <span className="text-xs font-black text-amber-950">Sample Templates:</span>
+          <span className="text-[11px] text-amber-800 hidden md:inline">
+            Pre-fills business fields (ID left blank for your real details)
+          </span>
         </div>
-
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => applyPreset('ET')}
             disabled={stage !== 'idle'}
-            className="px-3 py-1 bg-white hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-black border border-amber-300 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50"
+            className="px-3 py-1 bg-white hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-black border border-amber-300 transition-all cursor-pointer disabled:opacity-50"
           >
-            <span>🇪🇹 Habesha Kitchen Addis</span>
+            Ethiopian Restaurant
           </button>
           <button
             type="button"
             onClick={() => applyPreset('ZA')}
             disabled={stage !== 'idle'}
-            className="px-3 py-1 bg-white hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-black border border-amber-300 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50"
+            className="px-3 py-1 bg-white hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-black border border-amber-300 transition-all cursor-pointer disabled:opacity-50"
           >
-            <span>🇿🇦 Mzansi Braai Grill</span>
+            South African Shop
           </button>
         </div>
       </div>
 
-      {/* Step Tabs */}
+      {/* 6-Step Progress Bar */}
       <div className="bg-slate-50 px-4 sm:px-6 py-3 border-b border-slate-200/80 flex items-center justify-between gap-1 sm:gap-2 overflow-x-auto shrink-0">
-        {[
-          { step: 1, label: 'Identity & Login' },
-          { step: 2, label: 'Service Options' },
-          { step: 3, label: 'WhatsApp Links' },
-          { step: 4, label: 'Bank Account' },
-          { step: 5, label: '3 Payment Options' },
-          { step: 6, label: 'Signature Items & ID' },
-        ].map((s) => (
+        {STEP_META.map((s) => (
           <button
             key={s.step}
             type="button"
@@ -772,9 +937,15 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
                 : 'text-slate-500 hover:bg-slate-200'
             }`}
           >
-            <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-black ${
-              activeStep === s.step ? 'bg-emerald-400 text-slate-950' : activeStep > s.step ? 'bg-emerald-600 text-white' : 'bg-slate-300 text-slate-700'
-            }`}>
+            <span
+              className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black ${
+                activeStep === s.step
+                  ? 'bg-emerald-400 text-slate-950'
+                  : activeStep > s.step
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-300 text-slate-700'
+              }`}
+            >
               {activeStep > s.step ? '✓' : s.step}
             </span>
             <span>{s.label}</span>
@@ -782,137 +953,91 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
         ))}
       </div>
 
-      {/* Main Scrollable Form Body */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white custom-scrollbar">
-        
-        {/* Error Banner */}
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white">
         {errorBanner && (
-          <div className="mb-6 p-4 bg-red-50 text-red-800 rounded-2xl flex items-start gap-3 text-xs font-bold border border-red-200 animate-in fade-in shadow-xs">
-            <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
+          <div className="mb-5 p-4 bg-rose-50 text-rose-800 rounded-2xl flex items-start gap-3 text-xs font-bold border border-rose-200">
+            <AlertCircle className="w-5 h-5 shrink-0 text-rose-600 mt-0.5" />
             <div className="flex-1">
-              <strong className="block font-black text-sm mb-0.5 text-red-950">Registration Incomplete</strong>
+              <strong className="block font-black text-sm mb-0.5 text-rose-950">
+                Please Check Your Details
+              </strong>
               <span>{errorBanner}</span>
             </div>
             <button
               type="button"
               onClick={() => setErrorBanner('')}
-              className="text-red-500 hover:text-red-800 p-1 font-bold text-xs"
+              className="text-rose-500 hover:text-rose-800 font-bold text-xs cursor-pointer"
             >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* Loading Progress State Screen */}
         {stage !== 'idle' && (
-          <div className="p-8 my-4 bg-slate-900 text-white rounded-3xl shadow-xl border border-slate-800 text-center space-y-4 animate-in fade-in">
-            <div className="w-16 h-16 rounded-full border-4 border-emerald-500/30 border-t-emerald-400 animate-spin mx-auto" />
-            
+          <div className="p-8 my-4 bg-slate-900 text-white rounded-3xl shadow-xl border border-slate-800 text-center space-y-4">
+            <div className="w-14 h-14 rounded-full border-4 border-emerald-500/30 border-t-emerald-400 animate-spin mx-auto" />
             <div>
-              <h3 className="text-lg font-black tracking-tight text-white">
-                {stage === 'validating' && 'Validating Mandatory Business Requirements...'}
-                {stage === 'authenticating' && 'Securing Merchant Authentication Credentials...'}
-                {stage === 'saving_firestore' && 'Synchronizing Store & Banking Ledger to Firestore...'}
-                {stage === 'publishing_items' && 'Publishing WhatsApp Channels & Signature Catalog...'}
-                {stage === 'complete' && 'Registration Complete! Launching Portal...'}
+              <h3 className="text-lg font-black text-white">
+                {stage === 'validating' && 'Validating business information...'}
+                {stage === 'authenticating' && 'Securing your account...'}
+                {stage === 'uploading_media' && 'Uploading logo, banner & documents to Cloudflare R2...'}
+                {stage === 'saving_firestore' && 'Saving your business storefront...'}
+                {stage === 'publishing_items' && 'Submitting for verification review...'}
+                {stage === 'complete' && 'Registration Complete!'}
               </h3>
-              <p className="text-xs text-slate-400 font-medium mt-1">
-                Please wait while your business account and Firestore documents are provisioned.
+              <p className="text-xs text-slate-400 mt-1">
+                Please keep this window open until finished.
               </p>
-            </div>
-
-            <div className="max-w-md mx-auto bg-slate-800 rounded-full h-2 overflow-hidden">
-              <div 
-                className="h-full bg-emerald-400 transition-all duration-300"
-                style={{
-                  width: stage === 'validating' ? '20%' : 
-                         stage === 'authenticating' ? '45%' : 
-                         stage === 'saving_firestore' ? '70%' : 
-                         stage === 'publishing_items' ? '90%' : '100%'
-                }}
-              />
             </div>
           </div>
         )}
 
-        {/* Form Steps */}
-        <form onSubmit={handleSubmit} className={`space-y-6 ${stage !== 'idle' ? 'opacity-40 pointer-events-none' : ''}`}>
-
-          {/* STEP 1: IDENTITY & CREDENTIALS */}
+        <form
+          onSubmit={handleSubmit}
+          className={`space-y-6 ${stage !== 'idle' ? 'opacity-40 pointer-events-none' : ''}`}
+        >
+          {/* STEP 1 — BUSINESS INFORMATION */}
           {activeStep === 1 && (
-            <div className="space-y-4 animate-in fade-in">
+            <div className="space-y-5 animate-in fade-in">
               <div className="border-b border-slate-100 pb-3">
                 <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <Store className="w-5 h-5 text-emerald-600" />
-                  Step 1: Business Identity & Login Credentials
+                  Step 1 — Business Information
                 </h3>
-                <p className="text-xs text-slate-500 font-medium">Establish your store brand and secure account credentials</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tell us about your business and choose whether you are opening a restaurant or a shop.
+                </p>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Business / Shop Name *
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-black text-slate-700 mb-1.5">
+                    Business Type <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
                   </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Habesha Heritage Kitchen or Mzansi Grill"
-                    value={businessName}
-                    onChange={(e) => setBusinessName(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none transition-all ${
-                      fieldErrors.businessName ? 'border-red-500 bg-red-50/20' : 'border-slate-200 focus:bg-white focus:border-slate-900'
-                    }`}
-                  />
-                  {fieldErrors.businessName && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.businessName}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Owner / Manager Full Legal Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Tewodros Kassahun or Sipho Ndlovu"
-                    value={ownerName}
-                    onChange={(e) => setOwnerName(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none transition-all ${
-                      fieldErrors.ownerName ? 'border-red-500 bg-red-50/20' : 'border-slate-200 focus:bg-white focus:border-slate-900'
-                    }`}
-                  />
-                  {fieldErrors.ownerName && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.ownerName}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">Business Role Type</label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-3">
                     <button
                       type="button"
                       onClick={() => setRole('restaurant')}
-                      className={`p-3 rounded-xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                      className={`p-3.5 rounded-2xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
                         role === 'restaurant'
                           ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      <Utensils className="w-4 h-4" />
+                      <Utensils className="w-4 h-4 text-emerald-400" />
                       Restaurant / Food
                     </button>
                     <button
                       type="button"
                       onClick={() => setRole('seller')}
-                      className={`p-3 rounded-xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                      className={`p-3.5 rounded-2xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
                         role === 'seller'
                           ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      <ShoppingBag className="w-4 h-4" />
+                      <ShoppingBag className="w-4 h-4 text-emerald-400" />
                       Shop / Supermarket
                     </button>
                   </div>
@@ -920,712 +1045,838 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
 
                 <div>
                   <label className="block text-xs font-black text-slate-700 mb-1">
-                    Business Category / Cuisine *
+                    Business Name <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Traditional Ethiopian, Flame Grill, Bakery, Grocery"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    placeholder="e.g. Addis Heritage Kitchen"
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.businessName ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                    }`}
+                  />
+                  {fieldErrors.businessName && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.businessName}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Owner / Representative Full Name <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={ownerName}
+                    onChange={(e) => setOwnerName(e.target.value)}
+                    placeholder="Full legal name"
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.ownerName ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                    }`}
+                  />
+                  {fieldErrors.ownerName && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.ownerName}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    {role === 'restaurant' ? 'Cuisine / Category' : 'Store Category'}{' '}
+                    <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
                     value={businessCategory}
                     onChange={(e) => setBusinessCategory(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none transition-all ${
-                      fieldErrors.businessCategory ? 'border-red-500 bg-red-50/20' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                    placeholder={
+                      role === 'restaurant'
+                        ? 'e.g. Ethiopian, Grill, Cafe, Bakery'
+                        : 'e.g. Groceries, Fashion, Electronics'
+                    }
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.businessCategory ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
                     }`}
                   />
-                  {fieldErrors.businessCategory && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.businessCategory}</p>
-                  )}
                 </div>
 
                 <div>
                   <label className="block text-xs font-black text-slate-700 mb-1">
-                    Login Email Address *
+                    Business Registration Number{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
                   </label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="owner@yourbusiness.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none transition-all ${
-                      fieldErrors.email ? 'border-red-500 bg-red-50/20' : 'border-slate-200 focus:bg-white focus:border-slate-900'
-                    }`}
-                  />
-                  {fieldErrors.email && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.email}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Account Password (min. 6 chars) *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      placeholder="Create secure password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none pr-10 transition-all ${
-                        fieldErrors.password ? 'border-red-500 bg-red-50/20' : 'border-slate-200 focus:bg-white focus:border-slate-900'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-700"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {fieldErrors.password && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.password}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Official Business Contact Phone *
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="+251 91 000 0000 or +27 82 000 0000"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none transition-all ${
-                      fieldErrors.phone ? 'border-red-500 bg-red-50/20' : 'border-slate-200 focus:bg-white focus:border-slate-900'
-                    }`}
-                  />
-                  {fieldErrors.phone && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.phone}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">Country & City Location *</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={countryCode}
-                      onChange={(e) => setCountryCode(e.target.value)}
-                      className="px-3 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                    >
-                      <option value="ET">🇪🇹 Ethiopia</option>
-                      <option value="ZA">🇿🇦 South Africa</option>
-                      <option value="KE">🇰🇪 Kenya</option>
-                      <option value="NG">🇳🇬 Nigeria</option>
-                      <option value="EG">🇪🇬 Egypt</option>
-                      <option value="RW">🇷🇼 Rwanda</option>
-                    </select>
-                    <input
-                      type="text"
-                      placeholder="City (e.g. Addis Ababa)"
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className={`px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
-                        fieldErrors.city ? 'border-red-500' : 'border-slate-200'
-                      }`}
-                    />
-                  </div>
-                  {fieldErrors.city && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.city}</p>
-                  )}
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-black text-slate-700 mb-1">Physical Store Address</label>
                   <input
                     type="text"
-                    placeholder="Building, Street, District / Sub-city"
-                    value={streetAddress}
-                    onChange={(e) => setStreetAddress(e.target.value)}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 2: SERVICE OPTIONS (MANDATORY) */}
-          {activeStep === 2 && (
-            <div className="space-y-4 animate-in fade-in">
-              <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                  <Clock className="w-5 h-5 text-emerald-600" />
-                  Step 2: Service Options & Operations (Mandatory)
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">Configure fulfillment options, service radius, and preparation timing</p>
-              </div>
-
-              {fieldErrors.serviceOptions && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700">
-                  {fieldErrors.serviceOptions}
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-black text-slate-700 mb-2">
-                  Supported Customer Fulfillment Methods * (Select at least one)
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <label className={`p-4 rounded-2xl border flex items-center gap-3 cursor-pointer transition-all ${
-                    hasDelivery ? 'bg-emerald-50/50 border-emerald-400 shadow-xs' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <input
-                      type="checkbox"
-                      checked={hasDelivery}
-                      onChange={(e) => setHasDelivery(e.target.checked)}
-                      className="w-4 h-4 text-emerald-600 rounded cursor-pointer"
-                    />
-                    <div>
-                      <div className="text-xs font-black text-slate-900">Doorstep Delivery</div>
-                      <div className="text-[11px] text-slate-500 font-medium">Couriers pick up and deliver</div>
-                    </div>
-                  </label>
-
-                  <label className={`p-4 rounded-2xl border flex items-center gap-3 cursor-pointer transition-all ${
-                    hasTakeaway ? 'bg-emerald-50/50 border-emerald-400 shadow-xs' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <input
-                      type="checkbox"
-                      checked={hasTakeaway}
-                      onChange={(e) => setHasTakeaway(e.target.checked)}
-                      className="w-4 h-4 text-emerald-600 rounded cursor-pointer"
-                    />
-                    <div>
-                      <div className="text-xs font-black text-slate-900">Takeaway / Pickup</div>
-                      <div className="text-[11px] text-slate-500 font-medium">Counter pickup by customer</div>
-                    </div>
-                  </label>
-
-                  <label className={`p-4 rounded-2xl border flex items-center gap-3 cursor-pointer transition-all ${
-                    hasEatIn ? 'bg-emerald-50/50 border-emerald-400 shadow-xs' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <input
-                      type="checkbox"
-                      checked={hasEatIn}
-                      onChange={(e) => setHasEatIn(e.target.checked)}
-                      className="w-4 h-4 text-emerald-600 rounded cursor-pointer"
-                    />
-                    <div>
-                      <div className="text-xs font-black text-slate-900">Dine-in / In-store</div>
-                      <div className="text-[11px] text-slate-500 font-medium">Table service & store browsing</div>
-                    </div>
-                  </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">Daily Operating Hours *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 08:00 - 22:30"
-                    value={openingHours}
-                    onChange={(e) => setOpeningHours(e.target.value)}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
+                    value={businessRegistrationNumber}
+                    onChange={(e) => setBusinessRegistrationNumber(e.target.value)}
+                    placeholder="Leave blank if not yet registered"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none focus:bg-white focus:border-slate-900"
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-black text-slate-700 mb-1">
-                    Delivery Radius (km) *
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    required
-                    value={deliveryRadius}
-                    onChange={(e) => setDeliveryRadius(Number(e.target.value))}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                  {fieldErrors.deliveryRadius && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.deliveryRadius}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Est. Preparation Time (min) *
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={120}
-                    required
-                    value={prepTimeMinutes}
-                    onChange={(e) => setPrepTimeMinutes(Number(e.target.value))}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                  {fieldErrors.prepTimeMinutes && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.prepTimeMinutes}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">Minimum Order Amount</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={minOrder}
-                    onChange={(e) => setMinOrder(Number(e.target.value))}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">Base Delivery Fee</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={deliveryFee}
-                    onChange={(e) => setDeliveryFee(Number(e.target.value))}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 3: WHATSAPP ORDER LINKS (MANDATORY) */}
-          {activeStep === 3 && (
-            <div className="space-y-4 animate-in fade-in">
-              <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                  <Smartphone className="w-5 h-5 text-emerald-600" />
-                  Step 3: WhatsApp Order Links & Deposit Slip Verification (Mandatory)
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">
-                  Direct customer messaging architecture for receiving WhatsApp orders and payment proof slips
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    WhatsApp Direct Order Line *
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="+251 91 000 0000 or +27 82 000 0000"
-                    value={orderWhatsapp}
-                    onChange={(e) => setOrderWhatsapp(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none font-mono ${
-                      fieldErrors.orderWhatsapp ? 'border-red-500' : 'border-slate-200'
-                    }`}
-                  />
-                  <div className="flex items-center justify-between mt-1 text-[11px]">
-                    <span className="text-slate-500">Customers send items directly here</span>
-                    <a
-                      href={getCleanOrderUrl()}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-emerald-600 font-bold flex items-center gap-1 hover:underline"
-                    >
-                      <span>Preview Link</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  {fieldErrors.orderWhatsapp && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.orderWhatsapp}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    WhatsApp Payment Slip / Proof Send Number *
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="+251 91 000 0000 or +27 82 000 0000"
-                    value={slipWhatsapp}
-                    onChange={(e) => setSlipWhatsapp(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none font-mono ${
-                      fieldErrors.slipWhatsapp ? 'border-red-500' : 'border-slate-200'
-                    }`}
-                  />
-                  <div className="flex items-center justify-between mt-1 text-[11px]">
-                    <span className="text-slate-500">For CBE Birr, Telebirr, EFT deposit slips</span>
-                    <a
-                      href={getCleanSlipUrl()}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-emerald-600 font-bold flex items-center gap-1 hover:underline"
-                    >
-                      <span>Preview Slip Link</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  {fieldErrors.slipWhatsapp && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.slipWhatsapp}</p>
-                  )}
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    WhatsApp Auto-Order Note / Instructions
+                    Business Description{' '}
+                    <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
                   </label>
                   <textarea
-                    rows={2}
-                    value={whatsappWelcomeNote}
-                    onChange={(e) => setWhatsappWelcomeNote(e.target.value)}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 text-sm outline-none resize-none"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 4: BANK ACCOUNT (MANDATORY) */}
-          {activeStep === 4 && (
-            <div className="space-y-4 animate-in fade-in">
-              <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-emerald-600" />
-                  Step 4: Bank Account Payout Details & Payment Systems (Mandatory)
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">
-                  Verified financial institution for daily order settlements and customer direct bank payments
-                </p>
-              </div>
-
-              {/* Informative Guidance Banner for the Restaurant Owner */}
-              <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 text-xs space-y-1.5 text-emerald-950">
-                <div className="flex items-center gap-2 font-black text-emerald-900">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>How Payment & WhatsApp Proof Work on EABAY:</span>
-                </div>
-                <p className="text-emerald-800 leading-relaxed font-medium">
-                  1. The bank name and account / till number you register here are shown to buyers when checking out.
-                  <br />
-                  2. Directly after ordering, buyers are prompted to send their payment proof (deposit slip or mobile screenshot) to your WhatsApp: <strong className="font-mono text-emerald-950">+{slipWhatsapp.replace(/[^0-9]/g, '')}</strong>.
-                  <br />
-                  3. You verify the funds in your account and confirm preparation with 0% predatory aggregator fees.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Bank / Financial Institution *
-                  </label>
-                  <input
-                    type="text"
+                    rows={3}
                     required
-                    placeholder="e.g. Commercial Bank of Ethiopia (CBE), FNB, Standard Bank, Awash Bank"
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
-                      fieldErrors.bankName ? 'border-red-500' : 'border-slate-200'
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Describe your specialties, dishes, products, and what makes your business stand out..."
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-medium text-slate-900 text-xs outline-none resize-none ${
+                      fieldErrors.description ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
                     }`}
                   />
-                  {fieldErrors.bankName && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.bankName}</p>
+                  {fieldErrors.description && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.description}</p>
                   )}
                 </div>
 
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Bank Account / Till / IBAN Number *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 1000293847192 or 62839401923"
-                    value={accountNumber}
-                    onChange={(e) => setAccountNumber(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none font-mono ${
-                      fieldErrors.accountNumber ? 'border-red-500' : 'border-slate-200'
-                    }`}
-                  />
-                  {fieldErrors.accountNumber && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.accountNumber}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">
-                    Account Holder Full Legal Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Legal name on bank account statement"
-                    value={accountHolder || ownerName}
-                    onChange={(e) => setAccountHolder(e.target.value)}
-                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
-                      fieldErrors.accountHolder ? 'border-red-500' : 'border-slate-200'
-                    }`}
-                  />
-                  {fieldErrors.accountHolder && (
-                    <p className="text-[11px] text-red-600 font-bold mt-1">{fieldErrors.accountHolder}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-black text-slate-700 mb-1">Branch Code / SWIFT</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 250655 or 1002"
-                    value={branchCode}
-                    onChange={(e) => setBranchCode(e.target.value)}
-                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 5: 3 ACCEPTED PAYMENT OPTIONS (MANDATORY) */}
-          {activeStep === 5 && (
-            <div className="space-y-4 animate-in fade-in">
-              <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                  <CreditCard className="w-5 h-5 text-emerald-600" />
-                  Step 5: Three Best Accepted Payment Options (Mandatory)
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">
-                  Displayed prominently to buyers on checkout and invoice receipts
-                </p>
-              </div>
-
-              {fieldErrors.paymentOptions && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-bold text-red-700">
-                  {fieldErrors.paymentOptions}
-                </div>
-              )}
-
-              <div className="space-y-3">
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-black">1</span>
-                    <label className="text-xs font-black text-slate-900">
-                      Payment Option 1 (Mobile Money / Direct Transfer) *
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Telebirr Direct Transfer (ET) or Direct Bank / FNB eWallet (ZA)"
-                    value={paymentOption1}
-                    onChange={(e) => setPaymentOption1(e.target.value)}
-                    className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-black">2</span>
-                    <label className="text-xs font-black text-slate-900">
-                      Payment Option 2 (Direct Bank / EFT) *
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Commercial Bank of Ethiopia (CBE Birr) or FNB Instant EFT"
-                    value={paymentOption2}
-                    onChange={(e) => setPaymentOption2(e.target.value)}
-                    className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-black">3</span>
-                    <label className="text-xs font-black text-slate-900">
-                      Payment Option 3 (Cash Handover) *
-                    </label>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Cash on Delivery / Counter Pickup"
-                    value={paymentOption3}
-                    onChange={(e) => setPaymentOption3(e.target.value)}
-                    className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 6: THREE SIGNATURE ITEMS & ID (MANDATORY) */}
-          {activeStep === 6 && (
-            <div className="space-y-5 animate-in fade-in">
-              <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                  <Package className="w-5 h-5 text-emerald-600" />
-                  Step 6: Three Signature Launch Items & ID Verification (Mandatory)
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">Publish your initial 3 signature items to live discoverability</p>
-              </div>
-
-              {/* Items List */}
-              <div className="space-y-3">
-                {/* Item 1 */}
-                <div className={`p-4 bg-slate-50 rounded-2xl border ${fieldErrors.item1 ? 'border-red-500 bg-red-50/10' : 'border-slate-200'}`}>
-                  <span className="text-xs font-black text-slate-900 block mb-2">Signature Item #1 *</span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
+                {!isSignedIn && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-black text-slate-700 mb-1">
+                        Account Login Email{' '}
+                        <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                      </label>
                       <input
-                        type="text"
+                        type="email"
                         required
-                        placeholder="Item Name (e.g. Special Doro Wat Feast or Braai Platter)"
-                        value={item1Name}
-                        onChange={(e) => setItem1Name(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="owner@yourbusiness.com"
+                        className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                          fieldErrors.email ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                        }`}
                       />
+                      {fieldErrors.email && (
+                        <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.email}</p>
+                      )}
                     </div>
                     <div>
-                      <input
-                        type="number"
-                        required
-                        placeholder="Price"
-                        value={item1Price}
-                        onChange={(e) => setItem1Price(Number(e.target.value))}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                      />
+                      <label className="block text-xs font-black text-slate-700 mb-1">
+                        Account Password (min. 6 chars){' '}
+                        <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Create secure password"
+                          className={`w-full px-4 py-3 pr-10 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                            fieldErrors.password ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(!showPassword)}
+                          className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {fieldErrors.password && (
+                        <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.password}</p>
+                      )}
                     </div>
-                    <div className="sm:col-span-3">
-                      <input
-                        type="text"
-                        placeholder="Description of food, ingredients, preparation..."
-                        value={item1Desc}
-                        onChange={(e) => setItem1Desc(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-700 text-xs"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Item 2 */}
-                <div className={`p-4 bg-slate-50 rounded-2xl border ${fieldErrors.item2 ? 'border-red-500 bg-red-50/10' : 'border-slate-200'}`}>
-                  <span className="text-xs font-black text-slate-900 block mb-2">Signature Item #2 *</span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Item Name (e.g. Sizzling Tibs or Grilled Chicken)"
-                        value={item2Name}
-                        onChange={(e) => setItem2Name(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <input
-                        type="number"
-                        required
-                        placeholder="Price"
-                        value={item2Price}
-                        onChange={(e) => setItem2Price(Number(e.target.value))}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <input
-                        type="text"
-                        placeholder="Description of food, ingredients, preparation..."
-                        value={item2Desc}
-                        onChange={(e) => setItem2Desc(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-700 text-xs"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Item 3 */}
-                <div className={`p-4 bg-slate-50 rounded-2xl border ${fieldErrors.item3 ? 'border-red-500 bg-red-50/10' : 'border-slate-200'}`}>
-                  <span className="text-xs font-black text-slate-900 block mb-2">Signature Item #3 *</span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Item Name (e.g. Coffee Ceremony Set or Malva Pudding)"
-                        value={item3Name}
-                        onChange={(e) => setItem3Name(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <input
-                        type="number"
-                        required
-                        placeholder="Price"
-                        value={item3Price}
-                        onChange={(e) => setItem3Price(Number(e.target.value))}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <input
-                        type="text"
-                        placeholder="Description of food, ingredients, preparation..."
-                        value={item3Desc}
-                        onChange={(e) => setItem3Desc(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-700 text-xs"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* ID Verification & Legal Certification */}
-              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
-                  <span className="text-xs font-black text-slate-900">National ID / Passport & Tax Verification</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Government ID Number</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. ZA-9408125089087 or ET-ID-992019482"
-                      value={idNumber}
-                      onChange={(e) => setIdNumber(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Business License / Tax Code</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. TAX-9827364102"
-                      value={taxNumber}
-                      onChange={(e) => setTaxNumber(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <label className="flex items-start gap-2 pt-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={certifiedTruth}
-                    onChange={(e) => setCertifiedTruth(e.target.checked)}
-                    className="w-4 h-4 text-emerald-600 rounded mt-0.5 cursor-pointer"
-                  />
-                  <span className="text-xs font-bold text-slate-700">
-                    I confirm that the banking details, WhatsApp numbers, and business credentials provided belong to an authentic operating business registered in our jurisdiction.
-                  </span>
-                </label>
-                {fieldErrors.certifiedTruth && (
-                  <p className="text-[11px] text-red-600 font-bold">{fieldErrors.certifiedTruth}</p>
+                  </>
                 )}
               </div>
             </div>
           )}
 
-          {/* Form Navigation & Submission Buttons */}
+          {/* STEP 2 — BRANDING */}
+          {activeStep === 2 && (
+            <div className="space-y-5 animate-in fade-in">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <Camera className="w-5 h-5 text-emerald-600" />
+                  Step 2 — Branding Assets
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Upload your real business logo, cover banner, and photographs. Files store securely on Cloudflare R2 (you can also update them anytime later).
+                </p>
+              </div>
+
+              <BusinessBrandingUploader
+                entityTypePrefix={role === 'restaurant' ? 'restaurant' : 'shop'}
+                logoBucket={role === 'restaurant' ? 'restaurant-images' : 'business-banners'}
+                coverBucket="business-banners"
+                galleryBucket={role === 'restaurant' ? 'restaurant-images' : 'business-banners'}
+                logoUrl={logoUrl}
+                coverUrl={coverUrl}
+                galleryImages={galleryImages}
+                onLogoChange={(url) => setLogoUrl(url)}
+                onCoverChange={(url) => setCoverUrl(url)}
+                onGalleryChange={(urls) => setGalleryImages(urls)}
+                stagedLogoFile={stagedLogoFile}
+                stagedCoverFile={stagedCoverFile}
+                stagedGalleryFiles={stagedGalleryFiles}
+                onStageLogoFile={setStagedLogoFile}
+                onStageCoverFile={setStagedCoverFile}
+                onStageGalleryFiles={setStagedGalleryFiles}
+                showGallery={true}
+                allowUrlPaste={true}
+              />
+            </div>
+          )}
+
+          {/* STEP 3 — CONTACT INFORMATION */}
+          {activeStep === 3 && (
+            <div className="space-y-5 animate-in fade-in">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <Phone className="w-5 h-5 text-emerald-600" />
+                  Step 3 — Contact Information
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Help customers reach you by phone, WhatsApp, website, or social media.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Business Phone{' '}
+                    <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+251 91 000 0000 or +27 82 000 0000"
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.phone ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                    }`}
+                  />
+                  {fieldErrors.phone && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.phone}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    WhatsApp Order / Contact Line{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={orderWhatsapp}
+                    onChange={(e) => setOrderWhatsapp(e.target.value)}
+                    placeholder="Defaults to business phone if blank"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none font-mono"
+                  />
+                  {previewOrderWa && (
+                    <a
+                      href={previewOrderWa}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] text-emerald-700 font-bold inline-flex items-center gap-1 mt-1 hover:underline"
+                    >
+                      Test WhatsApp Link <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Business Email{' '}
+                    <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={isSignedIn ? auth.currentUser?.email || email : email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="hello@yourbusiness.com"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Website URL{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={website}
+                    onChange={(e) => setWebsite(e.target.value)}
+                    placeholder="https://www.yourbusiness.com"
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.website ? 'border-rose-500' : 'border-slate-200 focus:bg-white focus:border-slate-900'
+                    }`}
+                  />
+                  {fieldErrors.website && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.website}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">Opening Hours</label>
+                  <input
+                    type="text"
+                    value={openingHours}
+                    onChange={(e) => setOpeningHours(e.target.value)}
+                    placeholder="e.g. 08:00 - 22:00 (Mon-Sun)"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    WhatsApp Payment Slip Line{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={slipWhatsapp}
+                    onChange={(e) => setSlipWhatsapp(e.target.value)}
+                    placeholder="Defaults to WhatsApp number"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none font-mono"
+                  />
+                  {previewSlipWa && slipWhatsapp && (
+                    <a
+                      href={previewSlipWa}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] text-emerald-700 font-bold inline-flex items-center gap-1 mt-1 hover:underline"
+                    >
+                      Preview Slip Link <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Share2 className="w-4 h-4 text-emerald-600" />
+                  <span className="text-xs font-black text-slate-900">Social Media Links</span>
+                  <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded">OPTIONAL</span>
+                </div>
+                {fieldErrors.socialLinks && (
+                  <p className="text-[11px] text-rose-600 font-bold">{fieldErrors.socialLinks}</p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    value={instagram}
+                    onChange={(e) => setInstagram(e.target.value)}
+                    placeholder="Instagram (@handle or URL)"
+                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={facebook}
+                    onChange={(e) => setFacebook(e.target.value)}
+                    placeholder="Facebook page or URL"
+                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={tiktok}
+                    onChange={(e) => setTiktok(e.target.value)}
+                    placeholder="TikTok (@handle or URL)"
+                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={twitter}
+                    onChange={(e) => setTwitter(e.target.value)}
+                    placeholder="X / Twitter (@handle or URL)"
+                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={youtube}
+                    onChange={(e) => setYoutube(e.target.value)}
+                    placeholder="YouTube channel URL"
+                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 4 — BUSINESS LOCATION */}
+          {activeStep === 4 && (
+            <div className="space-y-5 animate-in fade-in">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <MapPin className="w-5 h-5 text-emerald-600" />
+                  Step 4 — Business Location
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Where is your business located and how do you serve customers?
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Country <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <select
+                    value={countryCode}
+                    onChange={(e) => {
+                      const code = e.target.value;
+                      setCountryCode(code);
+                      const match = INTERNATIONAL_COUNTRIES.find((c) => c.code === code);
+                      if (match) setIdCountryOfIssue(match.name);
+                    }}
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
+                  >
+                    {INTERNATIONAL_COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">Region / State / Province</label>
+                  <input
+                    type="text"
+                    value={region}
+                    onChange={(e) => setRegion(e.target.value)}
+                    placeholder="e.g. Addis Ababa, Gauteng, London"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 text-sm outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    City / Town <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="City name"
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.city ? 'border-rose-500' : 'border-slate-200'
+                    }`}
+                  />
+                  {fieldErrors.city && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.city}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Street / Address <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={streetAddress}
+                    onChange={(e) => setStreetAddress(e.target.value)}
+                    placeholder="Building, street name, suite"
+                    className={`w-full px-4 py-3 bg-slate-50 border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.streetAddress ? 'border-rose-500' : 'border-slate-200'
+                    }`}
+                  />
+                  {fieldErrors.streetAddress && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.streetAddress}</p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-black text-slate-700 mb-1">
+                    Location Details / Landmark{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={locationDetails}
+                    onChange={(e) => setLocationDetails(e.target.value)}
+                    placeholder="Floor, unit, nearby landmark, or delivery directions"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 text-sm outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Fulfillment options */}
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <label className="block text-xs font-black text-slate-700">
+                  Fulfillment Options *
+                </label>
+                {fieldErrors.serviceOptions && (
+                  <p className="text-[11px] text-rose-600 font-bold">{fieldErrors.serviceOptions}</p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className={`p-3 rounded-2xl border flex items-center gap-2.5 cursor-pointer ${hasDelivery ? 'bg-emerald-50 border-emerald-400' : 'bg-slate-50 border-slate-200'}`}>
+                    <input type="checkbox" checked={hasDelivery} onChange={(e) => setHasDelivery(e.target.checked)} className="w-4 h-4 text-emerald-600 rounded" />
+                    <span className="text-xs font-bold text-slate-900">Delivery</span>
+                  </label>
+                  <label className={`p-3 rounded-2xl border flex items-center gap-2.5 cursor-pointer ${hasTakeaway ? 'bg-emerald-50 border-emerald-400' : 'bg-slate-50 border-slate-200'}`}>
+                    <input type="checkbox" checked={hasTakeaway} onChange={(e) => setHasTakeaway(e.target.checked)} className="w-4 h-4 text-emerald-600 rounded" />
+                    <span className="text-xs font-bold text-slate-900">Pickup / Takeaway</span>
+                  </label>
+                  {role === 'restaurant' && (
+                    <label className={`p-3 rounded-2xl border flex items-center gap-2.5 cursor-pointer ${hasEatIn ? 'bg-emerald-50 border-emerald-400' : 'bg-slate-50 border-slate-200'}`}>
+                      <input type="checkbox" checked={hasEatIn} onChange={(e) => setHasEatIn(e.target.checked)} className="w-4 h-4 text-emerald-600 rounded" />
+                      <span className="text-xs font-bold text-slate-900">Dine-in</span>
+                    </label>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Delivery Fee</label>
+                    <input type="number" min={0} value={deliveryFee} onChange={(e) => setDeliveryFee(Number(e.target.value))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Delivery Radius (km)</label>
+                    <input type="number" min={1} value={deliveryRadius} onChange={(e) => setDeliveryRadius(Number(e.target.value))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Min Order</label>
+                    <input type="number" min={0} value={minOrder} onChange={(e) => setMinOrder(Number(e.target.value))} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 5 — OWNER IDENTIFICATION (STRICTLY PRIVATE) */}
+          {activeStep === 5 && (
+            <div className="space-y-5 animate-in fade-in">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                  Step 5 — Owner Identification
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  International government IDs accepted. Identification numbers and document copies are strictly private and <strong>never</strong> shown on your public storefront.
+                </p>
+              </div>
+
+              <div className="p-4 sm:p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Identification Country{' '}
+                      <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                    </label>
+                    <select
+                      value={idCountryOfIssue}
+                      onChange={(e) => setIdCountryOfIssue(e.target.value)}
+                      className="w-full px-3.5 py-3 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs outline-none"
+                    >
+                      {INTERNATIONAL_COUNTRIES.map((c) => (
+                        <option key={c.code} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Identification Type{' '}
+                      <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                    </label>
+                    <select
+                      value={idType}
+                      onChange={(e) => setIdType(e.target.value as OwnerIdOptionValue)}
+                      className="w-full px-3.5 py-3 bg-white border border-slate-200 rounded-xl font-bold text-slate-900 text-xs outline-none"
+                    >
+                      {OWNER_ID_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Identification Number{' '}
+                    <span className="text-[9px] font-black uppercase text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded ml-1">REQUIRED</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={60}
+                    value={idNumber}
+                    onChange={(e) => setIdNumber(e.target.value)}
+                    placeholder={selectedIdPlaceholder}
+                    className={`w-full px-4 py-3 bg-white border rounded-xl font-bold text-slate-900 text-sm outline-none ${
+                      fieldErrors.idNumber ? 'border-rose-500' : 'border-slate-200 focus:border-slate-900'
+                    }`}
+                  />
+                  {fieldErrors.idNumber && (
+                    <p className="text-[11px] text-rose-600 font-bold mt-1">{fieldErrors.idNumber}</p>
+                  )}
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Stored exclusively in your private verification record for administrator review.
+                  </p>
+                </div>
+
+                {/* Optional physical ID document upload */}
+                <div className="pt-3 border-t border-slate-200">
+                  <div className="p-3 bg-white rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-slate-800 block">
+                          Upload ID Document Copy{' '}
+                          <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">
+                            OPTIONAL
+                          </span>
+                        </span>
+                        {docSlots.owner_id.url || docSlots.owner_id.file ? (
+                          <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1 truncate mt-0.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            {docSlots.owner_id.name} {docSlots.owner_id.url ? '(uploaded privately)' : '(ready to upload)'}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">PDF, JPG, PNG, WebP — you can skip and upload later.</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label className="cursor-pointer px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                        {uploadingDocKey === 'owner_id' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{docSlots.owner_id.url || docSlots.owner_id.file ? 'Replace' : 'Upload'}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,image/jpeg,image/png,image/webp,image/gif"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (file) void handleOptionalDocPick('owner_id', file, 'Owner ID Document');
+                          }}
+                        />
+                      </label>
+                      {(docSlots.owner_id.url || docSlots.owner_id.file) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveDocSlot('owner_id')}
+                          className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg border border-rose-200 cursor-pointer"
+                          title="Remove file"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 6 — OPTIONAL BUSINESS DOCUMENTS & SUBMIT */}
+          {activeStep === 6 && (
+            <div className="space-y-5 animate-in fade-in">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-emerald-600" />
+                  Step 6 — Optional Business Documents
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  All documents in this step are <strong>OPTIONAL</strong>. You can submit your registration now and add documents later inside your dashboard.
+                </p>
+              </div>
+
+              <StorageUploadStatus
+                uploading={Boolean(uploadingDocKey)}
+                progress={uploadProgress}
+                label="Uploading private document to Cloudflare R2..."
+                error={uploadError}
+                successMessage={uploadSuccess}
+              />
+
+              <div className="space-y-2.5">
+                {(
+                  [
+                    {
+                      key: 'trade_license',
+                      label: 'Commercial Trade License',
+                      hint: 'Local trade or operating license, if applicable',
+                    },
+                    {
+                      key: 'business_reg',
+                      label: 'Business Registration Certificate',
+                      hint: 'Company incorporation or sole-proprietor certificate',
+                    },
+                    {
+                      key: 'tax_cert',
+                      label: 'Tax Certificate',
+                      hint: 'TIN / VAT certificate from your local tax authority',
+                    },
+                    {
+                      key: 'supporting_doc',
+                      label: 'Supporting Documents',
+                      hint: 'Lease agreement, utility bill, health permit, or bank letter',
+                    },
+                  ] as Array<{ key: OptionalDocKey; label: string; hint: string }>
+                ).map(({ key, label, hint }) => {
+                  const slot = docSlots[key];
+                  const hasFile = Boolean(slot.url || slot.file);
+                  return (
+                    <div
+                      key={key}
+                      className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <FileText className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-slate-900">{label}</span>
+                            <span className="px-1.5 py-0.5 bg-slate-200 text-slate-700 text-[9px] font-black uppercase rounded">
+                              OPTIONAL
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 block mt-0.5">{hint}</span>
+                          {hasFile && (
+                            <span className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1 truncate mt-1">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              {slot.name} {slot.url ? '(uploaded privately)' : '(ready to upload)'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label className="cursor-pointer px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                          {uploadingDocKey === key ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          <span>{hasFile ? 'Replace' : 'Upload File'}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,image/jpeg,image/png,image/webp,image/gif"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) void handleOptionalDocPick(key, file, label);
+                            }}
+                          />
+                        </label>
+                        {hasFile && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveDocSlot(key)}
+                            className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg border border-rose-200 cursor-pointer"
+                            title="Remove file"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Optional Tax Number & Notes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Tax / TIN / VAT Number{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={taxNumber}
+                    onChange={(e) => setTaxNumber(e.target.value)}
+                    placeholder="Leave blank if not applicable"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Notes for Reviewer{' '}
+                    <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded ml-1">OPTIONAL</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={supportingNotes}
+                    onChange={(e) => setSupportingNotes(e.target.value)}
+                    placeholder="Any extra context about your business"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Optional Payout Details */}
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-emerald-600" />
+                  <span className="text-xs font-black text-slate-900">Payout / Bank Details</span>
+                  <span className="text-[9px] font-black uppercase text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded">OPTIONAL</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    placeholder="Bank or Mobile Money Provider"
+                    className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={accountNumber}
+                    onChange={(e) => setAccountNumber(e.target.value)}
+                    placeholder="Account / Till Number"
+                    className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold font-mono outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={accountHolder}
+                    onChange={(e) => setAccountHolder(e.target.value)}
+                    placeholder="Account Holder Name"
+                    className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={branchCode}
+                    onChange={(e) => setBranchCode(e.target.value)}
+                    placeholder="Branch / SWIFT Code (optional)"
+                    className="px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Truth Certification */}
+              <label className="flex items-start gap-2.5 p-4 bg-emerald-50/60 border border-emerald-200 rounded-2xl cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={certifiedTruth}
+                  onChange={(e) => setCertifiedTruth(e.target.checked)}
+                  className="w-4 h-4 text-emerald-600 rounded mt-0.5 cursor-pointer"
+                />
+                <span className="text-xs font-bold text-slate-800 leading-relaxed">
+                  I confirm that my business and identification details are accurate. I understand my application undergoes administrator review before public publishing is enabled, and my private identification details will never be shown publicly.
+                </span>
+              </label>
+              {fieldErrors.certifiedTruth && (
+                <p className="text-[11px] text-rose-600 font-bold">{fieldErrors.certifiedTruth}</p>
+              )}
+            </div>
+          )}
+
+          {/* Footer Navigation */}
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
             {activeStep > 1 ? (
               <button
@@ -1648,7 +1899,9 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
               >
                 Cancel
               </button>
-            ) : <div />}
+            ) : (
+              <div />
+            )}
 
             {activeStep < totalSteps ? (
               <button
@@ -1666,18 +1919,18 @@ export const BusinessRegistrationForm: React.FC<BusinessRegistrationFormProps> =
             ) : (
               <button
                 type="submit"
-                disabled={stage !== 'idle'}
-                className="px-8 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center gap-2 cursor-pointer transition-all shadow-md active:scale-98 disabled:opacity-50"
+                disabled={stage !== 'idle' || Boolean(uploadingDocKey)}
+                className="px-8 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm flex items-center gap-2 cursor-pointer transition-all shadow-md disabled:opacity-50"
               >
                 {stage !== 'idle' ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Processing with Firestore...</span>
+                    <span>Submitting...</span>
                   </>
                 ) : (
                   <>
                     <Check className="w-5 h-5" />
-                    <span>Submit & Push to Firestore</span>
+                    <span>Submit Business Registration</span>
                   </>
                 )}
               </button>

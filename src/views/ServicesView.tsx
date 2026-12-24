@@ -28,9 +28,14 @@ export const ServicesView: React.FC = () => {
     { id: 's4', name: 'Habesha Tech & Repair', category: 'Repairs', rating: 4.8, jobs: 94, price: 75, countryCode: 'ET', city: 'Addis Ababa', img: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?q=80&w=300&auto=format&fit=crop', desc: 'Electrical fixtures, appliance maintenance, and plumbing installation.' }
   ];
 
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+
   const filteredProviders = useMemo(() => {
     return allProviders.filter(pro => {
       if (currentLocation?.countryCode && pro.countryCode !== currentLocation.countryCode) {
+        return false;
+      }
+      if (selectedCategory !== 'ALL' && pro.category !== selectedCategory) {
         return false;
       }
       if (searchQuery.trim()) {
@@ -39,7 +44,7 @@ export const ServicesView: React.FC = () => {
       }
       return true;
     });
-  }, [currentLocation, searchQuery]);
+  }, [currentLocation, searchQuery, selectedCategory]);
 
   const handleBook = () => {
     if (!user) {
@@ -83,21 +88,52 @@ export const ServicesView: React.FC = () => {
     <div className="pb-24 lg:pb-8 bg-slate-50 min-h-screen animate-in fade-in duration-500 relative">
       <div className="bg-[#0F172A] pt-8 pb-20 px-4">
         <div className="max-w-4xl mx-auto text-white">
-          <h1 className="text-3xl font-black font-display mb-2">Local Services</h1>
+          <h1 className="text-3xl font-black font-display mb-2">Local &amp; Digital Services</h1>
           <p className="text-indigo-400 font-bold text-sm mb-6">Hire trusted professionals near you.</p>
           
-          <div className="flex items-center bg-white/10 rounded-2xl p-2 backdrop-blur-md">
+          <form onSubmit={(e) => e.preventDefault()} className="flex items-center bg-white/10 rounded-2xl p-2 backdrop-blur-md">
             <Search className="w-5 h-5 text-white/50 ml-2" />
-            <input type="text" placeholder="What do you need help with?" className="bg-transparent border-none outline-none w-full text-white placeholder:text-white/50 px-3 font-medium" />
-            <button className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-xl font-bold transition-colors">Search</button>
-          </div>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="What do you need help with?"
+              className="bg-transparent border-none outline-none w-full text-white placeholder:text-white/50 px-3 font-medium"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-xs font-bold text-white/70 hover:text-white px-2 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+            <button type="submit" className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-xl font-bold transition-colors cursor-pointer">Search</button>
+          </form>
         </div>
       </div>
 
       <div className="max-w-4xl mx-auto px-4 -mt-6 relative z-10">
-        <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 mb-10">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 mb-10">
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('ALL')}
+            className={`flex flex-col items-center justify-center p-3 rounded-2xl border shadow-sm transition-all cursor-pointer ${
+              selectedCategory === 'ALL' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-100'
+            }`}
+          >
+            <span className="text-xs font-black">All</span>
+          </button>
           {categories.map((cat, i) => (
-            <button key={i} className="flex flex-col items-center p-3 bg-white rounded-2xl border border-slate-100 shadow-sm hover:shadow-md transition-all group">
+            <button
+              type="button"
+              key={i}
+              onClick={() => setSelectedCategory(selectedCategory === cat.name ? 'ALL' : cat.name)}
+              className={`flex flex-col items-center p-3 rounded-2xl border shadow-sm hover:shadow-md transition-all group cursor-pointer ${
+                selectedCategory === cat.name ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-100'
+              }`}
+            >
               <div className={`w-12 h-12 rounded-xl ${cat.bg} flex items-center justify-center mb-2 group-hover:scale-110 transition-transform`}>
                 <cat.icon className={`w-6 h-6 ${cat.color}`} />
               </div>

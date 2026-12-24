@@ -87,11 +87,6 @@ export const Footer: React.FC = () => {
                 </button>
               </li>
               <li>
-                <button onClick={() => setActiveTab('e_digital')} className="hover:text-white transition-colors cursor-pointer text-amber-300 font-semibold">
-                  E-Digital (Cards & News)
-                </button>
-              </li>
-              <li>
                 <button onClick={() => setActiveTab('courier')} className="hover:text-white transition-colors cursor-pointer">
                   {t('home.sendPackage') || 'Courier Delivery'}
                 </button>
@@ -99,6 +94,11 @@ export const Footer: React.FC = () => {
               <li>
                 <button onClick={() => setActiveTab('hotels')} className="hover:text-white transition-colors cursor-pointer">
                   {t('nav.hotels') || 'Hotels & Lodges'}
+                </button>
+              </li>
+              <li>
+                <button onClick={() => setActiveTab('e_digital')} className="hover:text-emerald-400 text-emerald-400 font-semibold transition-colors cursor-pointer">
+                  E-DIGITAL Hub
                 </button>
               </li>
             </ul>

@@ -196,6 +196,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <img
                   src={images[activeImageIndex]}
                   alt={product.name}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1559525839-b184a4d698c7?q=80&w=800&auto=format&fit=crop';
+                  }}
                   className="w-full h-full object-cover"
                 />
 
@@ -231,8 +234,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 className="p-3.5 bg-slate-50 hover:bg-slate-100 border border-slate-200/70 rounded-2xl flex items-center justify-between cursor-pointer transition-colors"
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 font-black flex items-center justify-center text-sm shrink-0">
-                    <Store className="w-5 h-5" />
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 font-black flex items-center justify-center text-sm shrink-0 overflow-hidden">
+                    {shop?.logoUrl ? (
+                      <img
+                        src={shop.logoUrl}
+                        alt={product.shopName}
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).style.display = 'none';
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Store className="w-5 h-5" />
+                    )}
                   </div>
                   <div>
                     <h4 className="font-black text-sm text-slate-900 flex items-center gap-1">

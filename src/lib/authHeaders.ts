@@ -1,6 +1,6 @@
-import type { User } from 'firebase/auth';
-import { auth } from './firebase';
+import type { User } from './firebase';
 import type { AdminRole } from '../types';
+import { auth } from './firebase';
 
 export interface ServerAdminVerificationResult {
   authorized: boolean;
@@ -13,6 +13,11 @@ export interface ServerAdminVerificationResult {
   error?: string;
 }
 
+/**
+ * Returns the active session token (sole authentication source).
+ * Sent as `Authorization: Bearer <token>` to the backend for
+ * verification on protected API and file storage routes.
+ */
 export async function getFirebaseIdToken(explicitUser?: User | null): Promise<string | null> {
   const current = explicitUser ?? auth.currentUser;
   if (!current) return null;
@@ -21,6 +26,10 @@ export async function getFirebaseIdToken(explicitUser?: User | null): Promise<st
   } catch {
     return null;
   }
+}
+
+export async function getActiveAccessToken(explicitUser?: User | null): Promise<string | null> {
+  return getFirebaseIdToken(explicitUser);
 }
 
 export async function getAuthHeaders(

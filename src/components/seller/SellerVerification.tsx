@@ -6,13 +6,17 @@ import {
 import { Shop, VerificationDocument } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
 import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { submitBusinessVerificationToServer } from '../../lib/adminVerificationService';
+import { doc, getDoc, setDoc } from '../../lib/firebase';
+import { db } from '../../lib/firebase';
+import { mergeVerificationDocuments, type VerificationDocRef } from '../../lib/verificationStatus';
 
 interface SellerVerificationProps {
   shop: Shop;
 }
 
 export const SellerVerification: React.FC<SellerVerificationProps> = ({ shop }) => {
-  const { uploadVerificationDocument, addAuditLog, user } = useAppStore();
+  const { addAuditLog, user } = useAppStore();
 
   const [newDocType, setNewDocType] = useState('Commercial Trade License');
   const [newDocName, setNewDocName] = useState('');
@@ -20,6 +24,36 @@ export const SellerVerification: React.FC<SellerVerificationProps> = ({ shop }) 
   const [isUploading, setIsUploading] = useState(false);
   const [isSubmittingFile, setIsSubmittingFile] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [privateDocs, setPrivateDocs] = useState<VerificationDocRef[]>([]);
+
+  React.useEffect(() => {
+    const ownerUid = user?.uid || shop.ownerId;
+    if (!ownerUid || !/^[a-zA-Z0-9_\-:.]+$/.test(ownerUid)) return;
+    let active = true;
+    (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'users', ownerUid, 'private', 'business'));
+        if (!active || !snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        if (Array.isArray(data.verificationDocuments)) {
+          setPrivateDocs(data.verificationDocuments);
+        }
+      } catch (err: any) {
+        if (!active) return;
+        const code = err?.code ? `[${err.code}] ` : '';
+        setUploadError(`Could not load private verification documents: ${code}${err?.message || 'Permission denied.'}`);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, shop.ownerId]);
+
+  const displayedDocs = mergeVerificationDocuments(
+    privateDocs,
+    Array.isArray(shop.verificationDocuments) ? shop.verificationDocuments : []
+  );
 
   const handleAddDocument = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -28,42 +62,111 @@ export const SellerVerification: React.FC<SellerVerificationProps> = ({ shop }) 
       return;
     }
 
+    const ownerUid = user?.uid;
+    if (!ownerUid) {
+      setUploadError('Please sign in before uploading verification documents.');
+      return;
+    }
+
     setIsSubmittingFile(true);
     setUploadError(null);
+    setUploadSuccess(null);
     const res = await cloudStorageService.uploadFile(
       selectedFile,
       selectedFile.name,
-      'verification_documents',
+      'verification-documents',
       shop.id
     );
-    setIsSubmittingFile(false);
 
-    if (!res.success || !res.url) {
+    if (!res.success || (!res.url && !res.fileId)) {
+      setIsSubmittingFile(false);
       setUploadError(res.error || 'Document upload failed.');
       return;
     }
 
-    const doc: VerificationDocument = {
-      id: res.fileId || `doc-${Date.now()}`,
+    const now = Date.now();
+    const newDoc: VerificationDocument & { fileId?: string } = {
+      id: res.fileId || `doc-${now}`,
+      fileId: res.fileId,
       type: newDocType,
       name: newDocName.trim() || selectedFile.name,
-      url: res.url,
+      url: res.url || '',
       status: 'PENDING',
-      uploadedAt: Date.now()
+      uploadedAt: now,
     };
 
-    uploadVerificationDocument(shop.id, doc);
+    const nextDocsPayload = mergeVerificationDocuments(displayedDocs, [newDoc]).map((d) => ({
+      id: d.fileId || d.id || `doc-${now}`,
+      fileId: d.fileId,
+      type: d.type || newDocType,
+      name: d.name || selectedFile.name,
+      url: d.url,
+      status: (d.status as any) || 'PENDING',
+      uploadedAt: d.uploadedAt || now,
+    }));
+
+    const saveErrors: string[] = [];
+    // Save strictly to owner/admin-only private Firestore record (never expose private URLs in public shops doc).
+    try {
+      await setDoc(
+        doc(db, 'users', ownerUid, 'private', 'business'),
+        {
+          businessId: shop.id,
+          businessType: 'SELLER',
+          businessName: shop.name,
+          verificationDocuments: nextDocsPayload,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      setPrivateDocs(nextDocsPayload);
+    } catch (err: any) {
+      const code = err?.code ? `[${err.code}] ` : '';
+      saveErrors.push(`private/business: ${code}${err?.message || 'Write failed.'}`);
+    }
+
+    const serverRes = await submitBusinessVerificationToServer({
+      businessId: shop.id,
+      businessType: 'SELLER',
+      businessName: shop.name,
+      ownerName: shop.ownerName || user?.displayName || shop.name,
+      email: shop.email || user?.email || '',
+      phone: shop.phone || user?.phone || '',
+      documents: nextDocsPayload.map((d) => ({
+        id: d.id,
+        type: d.type,
+        name: d.name,
+        url: d.url,
+        fileId: d.fileId,
+        uploadedAt: d.uploadedAt,
+      })),
+    });
+
+    if (!serverRes.ok) {
+      saveErrors.push(`Admin verification queue: ${serverRes.error || 'Server rejected submission.'}`);
+    }
+
+    setIsSubmittingFile(false);
+
+    if (saveErrors.length > 0) {
+      setUploadError(
+        `File uploaded to private storage, but saving its reference failed: ${saveErrors.join(' | ')}`
+      );
+      return;
+    }
+
     addAuditLog({
       action: 'CREATE',
-      entityId: doc.id,
+      entityId: newDoc.id,
       entityType: 'SHOP',
-      performedBy: user?.uid || 'SELLER',
+      performedBy: ownerUid,
       performedByName: shop.name,
-      details: `New compliance document uploaded: ${newDocType} (${doc.name}) [${res.url}]`
+      details: `New private compliance document uploaded: ${newDocType} (${newDoc.name}) [${res.fileId || res.url}]`
     });
 
     setNewDocName('');
     setSelectedFile(null);
+    setUploadSuccess('Document uploaded privately and linked to your seller verification profile.');
     setIsUploading(false);
   };
 
@@ -160,52 +263,81 @@ export const SellerVerification: React.FC<SellerVerificationProps> = ({ shop }) 
           </button>
         </div>
 
-        {(!shop.verificationDocuments || shop.verificationDocuments.length === 0) ? (
+        {uploadError && !isUploading && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+            {uploadError}
+          </div>
+        )}
+        {uploadSuccess && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+            {uploadSuccess}
+          </div>
+        )}
+
+        {displayedDocs.length === 0 ? (
           <div className="py-8 text-center text-slate-400">
             <FileText className="w-10 h-10 mx-auto mb-2 text-slate-300" />
             <p className="text-xs font-medium">No documents uploaded yet.</p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {shop.verificationDocuments.map(doc => (
-              <div key={doc.id} className="py-3.5 flex items-center justify-between gap-4">
+            {displayedDocs.map(d => (
+              <div key={d.fileId || d.id || d.url || d.name} className="py-3.5 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <div className="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700 shrink-0">
                     <FileText className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-xs text-slate-900">{doc.type}</h4>
+                    <h4 className="font-bold text-xs text-slate-900">{d.type}</h4>
                     <span className="text-[11px] text-slate-400 font-mono block truncate max-w-[200px] sm:max-w-md">
-                      {doc.name} • Uploaded {new Date(doc.uploadedAt).toLocaleDateString()}
+                      {d.name}{d.uploadedAt ? ` • Uploaded ${new Date(d.uploadedAt).toLocaleDateString()}` : ''}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {doc.url && (
+                  {(d.url || d.fileId) && (
                     <>
                       <button
                         type="button"
-                        onClick={() => cloudStorageService.openOrDownloadProtectedFile(doc.url!, doc.name, false)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold inline-flex items-center gap-1"
+                        onClick={async () => {
+                          setUploadError(null);
+                          const openRes = await cloudStorageService.openOrDownloadProtectedFile(
+                            d.url || d.fileId!,
+                            d.name || 'document',
+                            false,
+                            d.fileId
+                          );
+                          if (!openRes.success) setUploadError(openRes.error || 'Could not open document.');
+                        }}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Eye className="w-3 h-3" /> View
                       </button>
                       <button
                         type="button"
-                        onClick={() => cloudStorageService.openOrDownloadProtectedFile(doc.url!, doc.name, true)}
-                        className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-[10px] font-bold inline-flex items-center gap-1"
+                        onClick={async () => {
+                          setUploadError(null);
+                          const dlRes = await cloudStorageService.openOrDownloadProtectedFile(
+                            d.url || d.fileId!,
+                            d.name || 'document',
+                            true,
+                            d.fileId
+                          );
+                          if (!dlRes.success) setUploadError(dlRes.error || 'Could not download document.');
+                        }}
+                        className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Download className="w-3 h-3" /> Download
                       </button>
                     </>
                   )}
                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
-                    doc.status === 'VERIFIED' ? 'bg-emerald-100 text-emerald-800' :
-                    doc.status === 'REJECTED' ? 'bg-red-100 text-red-800' :
+                    d.status === 'VERIFIED' ? 'bg-emerald-100 text-emerald-800' :
+                    d.status === 'REJECTED' ? 'bg-red-100 text-red-800' :
                     'bg-amber-100 text-amber-800'
                   }`}>
-                    {doc.status}
+                    {d.status || 'PENDING'}
                   </span>
                 </div>
               </div>

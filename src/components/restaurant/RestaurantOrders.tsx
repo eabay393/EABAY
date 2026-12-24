@@ -5,6 +5,8 @@ import {
   ArrowRight, ShieldCheck, AlertTriangle
 } from 'lucide-react';
 import { Order, OrderStatus, Restaurant } from '../../types';
+import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
+import { MerchantDeliveryDispatchCard } from '../delivery/MerchantDeliveryDispatchCard';
 
 interface Props {
   restaurant?: Restaurant;
@@ -27,6 +29,7 @@ const ORDER_STATUS_TABS: { label: string; value: OrderStatus | 'ALL' }[] = [
 ];
 
 export const RestaurantOrders: React.FC<Props> = ({
+  restaurant,
   orders,
   onUpdateOrderStatus,
   onUpdatePaymentStatus
@@ -350,6 +353,35 @@ export const RestaurantOrders: React.FC<Props> = ({
                 <span className="font-black text-emerald-600">{selectedOrder.currency}{selectedOrder.totalAmount.toFixed(2)}</span>
               </div>
             </div>
+
+            {/* Payment Proof & Delivery Partner Dispatch */}
+            {selectedOrder.paymentProofUrl && (
+              <ProtectedFilePreview
+                fileUrl={selectedOrder.paymentProofUrl}
+                filename={`Payment-Proof-${selectedOrder.orderNumber}`}
+                label="Customer Payment Proof"
+                compact
+              />
+            )}
+
+            {selectedOrder.paymentReference && (
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-xs">
+                <span className="font-bold text-amber-900">Payment Reference: </span>
+                <span className="font-mono font-black text-slate-900">{selectedOrder.paymentReference}</span>
+              </div>
+            )}
+
+            {selectedOrder.status !== 'CANCELLED' && selectedOrder.status !== 'DELIVERED' && (
+              <MerchantDeliveryDispatchCard
+                order={selectedOrder}
+                source="RESTAURANT"
+                merchantId={selectedOrder.restaurantId || restaurant?.id || ''}
+                merchantOwnerId={selectedOrder.merchantOwnerId || restaurant?.ownerId || ''}
+                merchantName={selectedOrder.restaurantName || restaurant?.name || 'Restaurant'}
+                merchantPickupAddress={restaurant?.location?.address || restaurant?.location?.city || (restaurant as any)?.address || (restaurant as any)?.city || ''}
+                merchantWhatsapp={restaurant?.whatsapp || restaurant?.phone || ''}
+              />
+            )}
 
             {/* Action Buttons */}
             <div className="flex items-center gap-3">

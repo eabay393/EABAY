@@ -17,7 +17,6 @@ export const amLocale: Record<string, string> = {
   'nav.search': 'ፈልግ',
   'nav.packages': 'ፓኬጆች',
   'nav.printing': 'ህትመት',
-  'nav.digitalCards': 'ኢ-ዲጂታል',
   'nav.wallet': 'ዋሌት',
 
   'home.sendPackage': 'ፓኬጅ ላክ',

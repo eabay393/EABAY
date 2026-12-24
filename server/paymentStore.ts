@@ -169,10 +169,15 @@ export interface SqliteStoreOptions {
 }
 
 export function resolveDefaultSqlitePath(): string {
-  if (process.env.EABAY_DB_PATH && process.env.EABAY_DB_PATH.trim()) {
-    return process.env.EABAY_DB_PATH.trim();
+  const configured = String(process.env.SQLITE_DB_PATH || process.env.EABAY_DB_PATH || '').trim();
+  if (configured) {
+    return configured;
   }
-  return path.join(process.cwd(), 'data', 'eabay.sqlite');
+  const dataDir = String(process.env.LOCAL_DATA_DIR || process.env.DATA_DIR || '').trim();
+  if (dataDir) {
+    return path.join(dataDir, 'eabay.sqlite');
+  }
+  return path.join(process.cwd(), '.local-data', 'eabay.sqlite');
 }
 
 function sanitizeDocId(raw: string): string {

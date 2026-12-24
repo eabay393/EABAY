@@ -6,7 +6,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { useTranslation } from '../../lib/i18n';
 import { auth } from '../../lib/firebase';
-import { sendEmailVerification, sendPasswordResetEmail, updatePassword } from 'firebase/auth';
+import { sendEmailVerification, sendPasswordResetEmail, updatePassword } from '../../lib/firebase';
 import { getAuthHeaders } from '../../lib/authHeaders';
 import { formatFirebaseAuthError } from '../../lib/authHelpers';
 import { PrivacyStoryCenter } from './PrivacyStoryCenter';
@@ -164,7 +164,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
       if (!auth.currentUser) {
         setPasswordStatus({
           type: 'error',
-          message: 'Active Firebase sign-in required. Please sign in before updating your password.',
+          message: 'Please sign in before updating your password.',
         });
         return;
       }
@@ -650,7 +650,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
 
             {verificationProviders && !verificationProviders.email.configured && (
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl mb-4 text-xs text-slate-700 font-medium">
-                Optional SendGrid server OTP emails are not configured. Standard Firebase Auth verification email remains available below.
+                Email verification link is ready to send to your inbox below.
               </div>
             )}
 
@@ -662,7 +662,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
 
             {emailStatus === 'FIREBASE_ERROR' && (
               <div className="p-4 bg-red-50 border border-red-200 rounded-2xl mb-4 text-xs font-bold text-red-800">
-                {emailErrorMessage || 'Could not send Firebase verification email.'}
+                {emailErrorMessage || 'Could not send verification email. Please try again.'}
               </div>
             )}
 
@@ -675,7 +675,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
             {emailStatus === 'ALREADY_VERIFIED' && (
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl mb-4 text-xs font-bold text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Your email address is verified with Firebase Authentication.</span>
+                <span>Your email address is verified.</span>
               </div>
             )}
 
@@ -685,7 +685,7 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
                   {t('security.providerNotConfigured', { fallback: 'VERIFICATION PROVIDER NOT CONFIGURED' })}
                 </span>
                 {t('security.providerNotConfiguredDesc', { 
-                  fallback: 'Optional SendGrid server email credentials are not configured on the server.' 
+                  fallback: 'Automated email delivery is temporarily unavailable. Please try again later.' 
                 })}
               </div>
             )}
@@ -701,8 +701,8 @@ export const SecurityHub: React.FC<SecurityHubProps> = ({ initialTab = 'security
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
                   {emailStatus === 'FIREBASE_SENT'
-                    ? 'Firebase Auth verification link dispatched securely! Please check your inbox and spam folder.'
-                    : 'Verification email dispatched securely via SendGrid! Please check your inbox.'}
+                    ? 'Verification link sent! Please check your inbox and spam folder.'
+                    : 'Verification email sent! Please check your inbox.'}
                 </span>
               </div>
             )}

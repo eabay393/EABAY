@@ -12,7 +12,7 @@ interface StorageUploadStatusProps {
 export const StorageUploadStatus: React.FC<StorageUploadStatusProps> = ({
   uploading,
   progress,
-  label = 'Uploading to Supabase Storage...',
+  label = 'Uploading file...',
   error,
   successMessage,
 }) => {

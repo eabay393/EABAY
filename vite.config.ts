@@ -54,8 +54,15 @@ export default defineConfig(() => {
         devOptions: {
           enabled: false,
         },
-        workbox: { maximumFileSizeToCacheInBytes: 10485760,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
+        workbox: {
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**'],
           runtimeCaching: [
             {
               // Food menu and marketplace API data caching for offline browsing
@@ -139,8 +146,20 @@ export default defineConfig(() => {
     build: {
       outDir: path.resolve(process.cwd(), 'dist'),
       emptyOutDir: true,
+      chunkSizeWarningLimit: 900,
       rollupOptions: {
         input: path.resolve(process.cwd(), 'index.html'),
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('firebase')) return 'vendor-firebase';
+              if (id.includes('lucide-react')) return 'vendor-icons';
+              if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
+              if (id.includes('leaflet') || id.includes('@vis.gl/react-google-maps')) return 'vendor-maps';
+              if (id.includes('react-dom') || id.includes('/react/') || id.includes('zustand')) return 'vendor-react';
+            }
+          },
+        },
       },
     },
     server: {

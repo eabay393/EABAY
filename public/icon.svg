@@ -26,9 +26,9 @@
   <rect x="8" y="8" width="496" height="496" rx="107" fill="none" stroke="url(#goldBorder)" stroke-width="8" stroke-opacity="0.8" />
 
   <!-- Dual Flag Emblem Center -->
-  <g clipPath="url(#circleClip)">
+  <g clip-path="url(#circleClip)">
     <!-- Left: Ethiopia 🇪🇹 -->
-    <g clipPath="url(#leftHalfClip)">
+    <g clip-path="url(#leftHalfClip)">
       <rect x="56" y="56" width="200" height="133.3" fill="#078930" />
       <rect x="56" y="189.3" width="200" height="133.3" fill="#FCDD09" />
       <rect x="56" y="322.6" width="200" height="133.4" fill="#DA121A" />
@@ -40,7 +40,7 @@
     <line x1="256" y1="56" x2="256" y2="456" stroke="#171717" stroke-width="12" />
 
     <!-- Right: South Africa 🇿🇦 -->
-    <g clipPath="url(#rightHalfClip)">
+    <g clip-path="url(#rightHalfClip)">
       <rect x="256" y="56" width="200" height="200" fill="#E03C31" />
       <rect x="256" y="256" width="200" height="200" fill="#001489" />
       <!-- White Borders -->

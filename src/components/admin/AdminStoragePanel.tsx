@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Database, RefreshCw, ShieldCheck, Lock, Globe, Trash2, Play,
-  CheckCircle2, AlertTriangle, Copy, Check, HardDrive, Sparkles
+  CheckCircle2, AlertTriangle, HardDrive, Sparkles
 } from 'lucide-react';
 import {
   cloudStorageService,
@@ -11,9 +11,7 @@ import {
 } from '../../lib/storage/cloudStorageService';
 import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
 import { useAppStore } from '../../store/useAppStore';
-import { firebaseProjectId } from '../../lib/firebase';
 
-// Minimal valid 1x1 PNG test asset (non-sensitive) for live round-trip connection test
 const TEST_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -37,7 +35,6 @@ export const AdminStoragePanel: React.FC = () => {
   const [probeResult, setProbeResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [cleanupRunning, setCleanupRunning] = useState(false);
   const [cleanupResult, setCleanupResult] = useState<string | null>(null);
-  const [copiedSteps, setCopiedSteps] = useState(false);
 
   const loadAll = async (forceRefresh = false) => {
     setLoading(true);
@@ -55,7 +52,7 @@ export const AdminStoragePanel: React.FC = () => {
         setUsage(listRes.usage || null);
       }
     } catch (err: any) {
-      setError(err?.message || 'Unable to load Supabase Storage telemetry.');
+      setError(err?.message || 'Unable to load storage status.');
     } finally {
       setLoading(false);
     }
@@ -72,9 +69,9 @@ export const AdminStoragePanel: React.FC = () => {
       const testBlob = base64ToBlob(TEST_PNG_BASE64, 'image/png');
       const uploadRes = await cloudStorageService.uploadFile(
         testBlob,
-        'eabay-live-probe.png',
+        'eabay-storage-test.png',
         'application-media',
-        { entityId: 'admin_probe', entityType: 'live_verification', compress: false, deduplicate: false }
+        { entityId: 'admin_probe', entityType: 'live_verification', deduplicate: false }
       );
       if (!uploadRes.success || !uploadRes.fileId) {
         setProbeResult({
@@ -89,7 +86,7 @@ export const AdminStoragePanel: React.FC = () => {
       if (!delRes.success) {
         setProbeResult({
           ok: false,
-          message: `Uploaded test object (${uploadRes.fileId}) but cleanup failed: ${delRes.error}`,
+          message: `Uploaded test file (${uploadRes.fileId}) but cleanup failed: ${delRes.error}`,
         });
         setProbeRunning(false);
         return;
@@ -97,13 +94,13 @@ export const AdminStoragePanel: React.FC = () => {
 
       setProbeResult({
         ok: true,
-        message: `Live Supabase Storage round-trip passed: uploaded ${uploadRes.objectPath}, verified reference, and deleted cleanly.`,
+        message: `Storage test passed (${uploadRes.provider === 'CLOUDFLARE_R2' ? 'Cloudflare R2' : 'Local Dev Fallback'}): uploaded test image and deleted it cleanly.`,
       });
       await loadAll(true);
     } catch (err: any) {
       setProbeResult({
         ok: false,
-        message: err?.message || 'Unexpected error during live storage test.',
+        message: err?.message || 'Unexpected error during storage test.',
       });
     } finally {
       setProbeRunning(false);
@@ -140,7 +137,7 @@ export const AdminStoragePanel: React.FC = () => {
       setCleanupResult(res.error || 'Cleanup failed.');
     } else {
       setCleanupResult(
-        `Scanned ${res.scanned} active object(s); removed ${res.deletedCount} unused file(s), freeing ${(res.freedBytes / 1024).toFixed(1)} KB.`
+        `Removed ${res.deletedCount} unused file(s), freeing ${(res.freedBytes / 1024).toFixed(1)} KB.`
       );
       await loadAll(false);
     }
@@ -155,37 +152,39 @@ export const AdminStoragePanel: React.FC = () => {
     }
   };
 
-  const handleCopyInstructions = () => {
-    const projectLabel = firebaseProjectId || 'gen-lang-client-0422452231';
-    const text = `Supabase Setup Checklist for EABAY:\n1. Open Supabase Dashboard -> Authentication -> Third-Party Auth -> Add Provider -> Firebase (Project ID: ${projectLabel})\n2. Open SQL Editor and run the file: supabase/storage_setup.sql\n3. Refresh EABAY Admin -> Supabase Storage.`;
-    navigator.clipboard?.writeText(text);
-    setCopiedSteps(true);
-    setTimeout(() => setCopiedSteps(false), 2000);
-  };
-
   const usedMb = usage ? (usage.usedBytes / (1024 * 1024)).toFixed(2) : '0.00';
-  const quotaMb = usage ? Math.round(usage.quotaBytes / (1024 * 1024)) : config?.userQuotaMb || 100;
+  const quotaMb = usage ? Math.round(usage.quotaBytes / (1024 * 1024)) : config?.userQuotaMb || 250;
   const usagePercent = usage && usage.quotaBytes > 0 ? Math.min(100, Math.round((usage.usedBytes / usage.quotaBytes) * 100)) : 0;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Header Card */}
       <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase bg-emerald-100 text-emerald-800">
-              Sole Provider • Supabase Free Plan
-            </span>
-            <span className="text-xs font-mono text-slate-500">
-              {config?.supabaseUrl || 'https://wnqphtuojbiiftxnpnnp.supabase.co'}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase ${
+                config?.activeStorageMode === 'r2'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : config?.activeStorageMode === 'local-dev'
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-rose-100 text-rose-800'
+              }`}
+            >
+              {config?.activeStorageMode === 'r2'
+                ? 'Cloudflare R2 Connected'
+                : config?.activeStorageMode === 'local-dev'
+                  ? 'Local Dev Fallback'
+                  : 'Cloudflare R2 Not Configured'}
             </span>
           </div>
           <h2 className="text-2xl font-black text-slate-900 font-display flex items-center gap-2">
             <Database className="w-6 h-6 text-emerald-600" />
-            Centralized Supabase Storage Console
+            File Storage Manager
           </h2>
           <p className="text-xs text-slate-500 font-medium">
-            Manages all 9 public and private storage buckets, Firebase JWT Row Level Security, image compression, deduplication, and quota cleanup.
+            {config?.activeStorageMode === 'r2'
+              ? 'Uploaded images, documents, and payment receipts are stored in Cloudflare R2. Private files use short-lived presigned URLs.'
+              : config?.blocker || 'Configure Cloudflare R2 credentials on the server to store uploaded files.'}
           </p>
         </div>
 
@@ -197,7 +196,7 @@ export const AdminStoragePanel: React.FC = () => {
             className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh Status
+            Refresh
           </button>
           <button
             type="button"
@@ -215,12 +214,11 @@ export const AdminStoragePanel: React.FC = () => {
             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
-            {probeRunning ? 'Testing...' : 'Run Live Storage Test'}
+            {probeRunning ? 'Testing...' : 'Test Upload'}
           </button>
         </div>
       </div>
 
-      {/* Live Probe or Cleanup Result */}
       {probeResult && (
         <div
           className={`p-4 rounded-2xl border text-xs font-bold flex items-start gap-2.5 ${
@@ -244,43 +242,12 @@ export const AdminStoragePanel: React.FC = () => {
         </div>
       )}
 
-      {/* Setup SQL / Firebase Third-Party Auth Action Banner */}
-      {config?.sqlSetupRequired && (
-        <div className="bg-amber-50 border border-amber-200 rounded-3xl p-5 space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="text-sm font-black text-amber-950">Supabase SQL & Firebase Auth Setup Required</h3>
-                <p className="text-xs text-amber-900 mt-1">
-                  {config.blocker || 'Buckets cannot be created automatically with a publishable key.'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyInstructions}
-              className="px-3 py-1.5 bg-white border border-amber-300 rounded-xl text-xs font-black text-amber-900 hover:bg-amber-100 flex items-center gap-1.5 cursor-pointer"
-            >
-              {copiedSteps ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedSteps ? 'Copied Checklist' : 'Copy Setup Checklist'}
-            </button>
-          </div>
-          <ol className="list-decimal list-inside text-xs text-amber-950 space-y-1 font-medium">
-            <li>Open Supabase Dashboard → Authentication → Third-Party Auth → Add Firebase (`{firebaseProjectId || 'gen-lang-client-0422452231'}`).</li>
-            <li>Open Supabase Dashboard → SQL Editor, paste `supabase/storage_setup.sql` from this project, and execute it.</li>
-            <li>Click <strong>Refresh Status</strong> above to verify all 9 buckets are live.</li>
-          </ol>
-        </div>
-      )}
-
-      {/* Free Plan Quota & Buckets Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-emerald-600" />
-              Free-Plan Quota Usage
+              Storage Usage
             </h3>
             <span className="text-xs font-black text-emerald-700">{usagePercent}%</span>
           </div>
@@ -289,21 +256,27 @@ export const AdminStoragePanel: React.FC = () => {
           </div>
           <div className="flex justify-between text-xs font-semibold text-slate-600">
             <span>{usedMb} MB used</span>
-            <span>{quotaMb} MB per-user cap</span>
+            <span>{quotaMb} MB limit</span>
           </div>
           <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs text-slate-600">
             <p className="flex justify-between">
-              <span>Connection Status:</span>
+              <span>Status:</span>
               <strong className={config?.connected ? 'text-emerald-700' : 'text-rose-600'}>
-                {config?.connected ? 'Reachable' : 'Offline'}
+                {config?.connected ? 'Ready' : 'Missing R2 Keys'}
               </strong>
             </p>
             <p className="flex justify-between">
-              <span>Auth Integration:</span>
-              <strong className="text-slate-900">{config?.authMode || 'firebase_third_party_jwt'}</strong>
+              <span>Mode:</span>
+              <strong className="text-slate-900">
+                {config?.activeStorageMode === 'r2'
+                  ? 'Cloudflare R2'
+                  : config?.activeStorageMode === 'local-dev'
+                    ? 'Local Dev Disk'
+                    : 'Unconfigured'}
+              </strong>
             </p>
             <p className="flex justify-between">
-              <span>Tracked Active Objects:</span>
+              <span>Active Files:</span>
               <strong className="text-slate-900">{files.length}</strong>
             </p>
           </div>
@@ -312,7 +285,7 @@ export const AdminStoragePanel: React.FC = () => {
         <div className="lg:col-span-2 bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-3">
           <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            9 Centralized Storage Buckets
+            Storage Folders
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
             {(config?.buckets || []).map((b) => (
@@ -320,11 +293,11 @@ export const AdminStoragePanel: React.FC = () => {
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-xs font-black text-slate-900 truncate">{b.id}</span>
                   {b.public ? (
-                    <span title="Public Catalog Bucket">
+                    <span title="Public Folder">
                       <Globe className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                     </span>
                   ) : (
-                    <span title="Private Signed-URL Bucket">
+                    <span title="Private Folder">
                       <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     </span>
                   )}
@@ -333,9 +306,7 @@ export const AdminStoragePanel: React.FC = () => {
                   <span className={b.public ? 'text-blue-700' : 'text-amber-800'}>
                     {b.public ? 'Public' : 'Private'} • {b.maxSizeMb}MB
                   </span>
-                  <span className={b.ready ? 'text-emerald-700' : 'text-slate-500'}>
-                    {b.ready ? 'Ready' : 'Pending SQL'}
-                  </span>
+                  <span className="text-emerald-700">Ready</span>
                 </div>
               </div>
             ))}
@@ -343,12 +314,11 @@ export const AdminStoragePanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Stored Files Inventory */}
       <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-base font-black text-slate-900">Recent Uploaded Files ({files.length})</h3>
-            <p className="text-xs text-slate-500">All private files resolve exclusively via expiring signed URLs.</p>
+            <p className="text-xs text-slate-500">Private files use short-lived signed links.</p>
           </div>
         </div>
 
@@ -360,7 +330,7 @@ export const AdminStoragePanel: React.FC = () => {
 
         {files.length === 0 ? (
           <div className="text-center py-10 text-xs font-bold text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
-            No active files indexed yet.
+            No files uploaded yet.
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -385,7 +355,7 @@ export const AdminStoragePanel: React.FC = () => {
                     type="button"
                     onClick={() => handleDeleteFile(f.fileId)}
                     className="p-2 text-rose-600 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
-                    title="Delete from Supabase Storage"
+                    title="Delete file"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

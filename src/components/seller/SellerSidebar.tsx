@@ -1,6 +1,6 @@
 import React from 'react';
 import { 
-  LayoutDashboard, ShoppingBag, Package, CreditCard, 
+  LayoutDashboard, ShoppingBag, Package, CreditCard, Wallet,
   Boxes, RotateCcw, Star, DollarSign, Settings, ShieldCheck, 
   Store, Power, LogOut, ChevronRight, LifeBuoy, Megaphone
 } from 'lucide-react';
@@ -11,6 +11,7 @@ export type SellerSectionId =
   | 'products' 
   | 'orders' 
   | 'payments' 
+  | 'payment_settings'
   | 'inventory' 
   | 'returns' 
   | 'reviews' 
@@ -48,6 +49,7 @@ export const SellerSidebar: React.FC<SellerSidebarProps> = ({
     { id: 'products', label: 'Products', icon: ShoppingBag },
     { id: 'orders', label: 'Orders', icon: Package, badge: pendingOrdersCount, badgeColor: 'bg-amber-500' },
     { id: 'payments', label: 'Payment Checks', icon: CreditCard, badge: unverifiedPaymentsCount, badgeColor: 'bg-emerald-500' },
+    { id: 'payment_settings', label: 'Payment Settings', icon: Wallet },
     { id: 'inventory', label: 'Inventory & Stock', icon: Boxes, badge: lowStockCount, badgeColor: 'bg-red-500' },
     { id: 'returns', label: 'Returns & Refunds', icon: RotateCcw, badge: pendingReturnsCount, badgeColor: 'bg-blue-500' },
     { id: 'reviews', label: 'Customer Reviews', icon: Star },

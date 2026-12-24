@@ -1,6 +1,6 @@
-import type { User } from 'firebase/auth';
-import { doc, getDoc, writeBatch } from 'firebase/firestore';
-import { auth, db, firebaseProjectId } from './firebase';
+import type { User } from './firebase';
+import { doc, getDoc, writeBatch } from './firebase';
+import { auth, db, firebaseProjectId, isFirebaseConfigured } from './firebase';
 import type { UserProfile } from '../types';
 
 const ALLOWED_CLIENT_ROLES = new Set([
@@ -25,10 +25,25 @@ export function normalizeClientRole(role: unknown): string {
   return ALLOWED_CLIENT_ROLES.has(normalized) ? normalized : 'customer';
 }
 
+export function isTransientNetworkAuthError(err: any): boolean {
+  const code = String(err?.code || '').trim();
+  return code === 'auth/network-request-failed';
+}
+
 export function formatFirebaseAuthError(err: any): string {
   const code = String(err?.code || '').trim();
   const rawMessage = String(err?.message || '').replace(/^Firebase:\s*/i, '').trim();
-  const activeProject = firebaseProjectId || 'gen-lang-client-0422452231';
+  const isExpectedLocalDisabled = code === 'auth/operation-not-allowed' && !isFirebaseConfigured;
+  const isBenignUserCancellation =
+    code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request';
+
+  if ((code || rawMessage) && !isExpectedLocalDisabled && !isBenignUserCancellation) {
+    if (isTransientNetworkAuthError(err)) {
+      console.warn('Transient auth network error:', { code, message: rawMessage, project: firebaseProjectId });
+    } else {
+      console.error('Auth/Database error:', { code, message: rawMessage, project: firebaseProjectId });
+    }
+  }
 
   switch (code) {
     case 'auth/email-already-in-use':
@@ -38,19 +53,28 @@ export function formatFirebaseAuthError(err: any): string {
     case 'auth/user-not-found':
       return 'Invalid email or password. Please check your credentials and try again.';
     case 'auth/weak-password':
-      return 'Password is too weak. Please use at least 6 characters.';
+      return 'Password is too weak. Please use at least 8 characters.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/user-disabled':
-      return 'This account has been disabled in Firebase Authentication.';
+      return 'This account has been disabled. Please contact support for assistance.';
     case 'auth/operation-not-allowed':
-      return `This sign-in provider is not enabled for Firebase project "${activeProject}". Enable Email/Password and Google Sign-In in Firebase Console -> Authentication -> Sign-in method.`;
-    case 'auth/unauthorized-domain':
-      return `This host domain is not authorized for Firebase project "${activeProject}". Add this domain under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+      return !isFirebaseConfigured
+        ? rawMessage || 'Google sign-in is disabled in local mode. Please sign in with email and password.'
+        : 'This sign-in option is currently unavailable. Please try another method or contact support.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method. Please sign in with Email & Password first.';
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? window.location.hostname
+          : 'this website';
+      return `Google sign-in is not yet authorized for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, or sign in with Email & Password.`;
+    }
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in popup was closed before signing in.';
+      return 'Sign-in window was closed before completing sign-in.';
     case 'auth/popup-blocked':
-      return 'Google sign-in popup was blocked by your browser. Please allow popups and try again.';
+      return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again, or use Email & Password.';
     case 'auth/cancelled-popup-request':
       return 'Sign-in request was cancelled. Please try again.';
     case 'auth/too-many-requests':
@@ -58,37 +82,19 @@ export function formatFirebaseAuthError(err: any): string {
     case 'auth/requires-recent-login':
       return 'For your security, please sign out and sign back in before completing this action.';
     case 'auth/network-request-failed':
-      return 'Network error contacting Firebase Authentication. Please check your connection and try again.';
+      return 'Network error. Please check your internet connection and try again.';
     case 'auth/internal-error':
-      return 'Browser blocked the Google sign-in window or third-party storage inside this embedded preview. Open EABAY in a new tab or sign in with Email & Password.';
+      return 'Google sign-in could not complete in this window. Please open the app directly in a new tab or sign in with Email & Password.';
     case 'permission-denied':
-      return `Firestore denied access for project "${activeProject}". Ensure Firestore security rules are deployed and your account is signed in.`;
+      return 'You do not have permission to perform this action. Please make sure you are signed in.';
     default:
       if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('Missing or insufficient permissions')) {
-        return `Firestore denied permission for project "${activeProject}". Ensure Firestore rules are deployed.`;
+        return 'Access denied. Please sign in again and retry.';
       }
       if (rawMessage.includes('API key not valid') || rawMessage.includes('auth/invalid-api-key')) {
-        return `Firebase Web SDK API key configuration for "${activeProject}" is invalid or incomplete.`;
+        return 'Sign-in service is temporarily unavailable. Please try again later.';
       }
-      return rawMessage || 'Authentication request failed. Please try again.';
-  }
-}
-
-export async function syncSupabaseAuthClaim(explicitUser?: User | null): Promise<void> {
-  const current = explicitUser ?? auth.currentUser;
-  if (!current) return;
-  try {
-    const token = await current.getIdToken();
-    const res = await fetch('/api/auth/supabase-claim', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const json = await res.json().catch(() => ({}));
-    if (json?.updated && auth.currentUser?.uid === current.uid) {
-      await current.getIdToken(true).catch(() => {});
-    }
-  } catch {
-    // Non-fatal if Supabase claim helper endpoint is unavailable
+      return 'Something went wrong while processing your request. Please try again.';
   }
 }
 
@@ -123,22 +129,23 @@ async function runUpsertFirebaseUserProfile(
     const existingRole = normalizeClientRole(existingData.role);
     const nextRole = overrides.role ? normalizeClientRole(overrides.role) : existingRole;
 
+    const clamp = (val: unknown, max: number) => String(val ?? '').trim().slice(0, max);
     const patch: Record<string, any> = {};
     if (firebaseUser.email && existingData.email !== firebaseUser.email) {
-      patch.email = firebaseUser.email;
+      patch.email = clamp(firebaseUser.email, 254);
     }
-    if (overrides.displayName !== undefined) patch.displayName = overrides.displayName;
-    if (overrides.name !== undefined) patch.name = overrides.name;
-    if (overrides.phone !== undefined) patch.phone = overrides.phone;
+    if (overrides.displayName !== undefined) patch.displayName = clamp(overrides.displayName, 120);
+    if (overrides.name !== undefined) patch.name = clamp(overrides.name, 120);
+    if (overrides.phone !== undefined) patch.phone = clamp(overrides.phone, 40);
     if (overrides.role !== undefined) patch.role = nextRole;
-    if (overrides.status !== undefined) patch.status = overrides.status;
-    if (overrides.profileCompleted !== undefined) patch.profileCompleted = overrides.profileCompleted;
-    if (overrides.businessName !== undefined) patch.businessName = overrides.businessName;
-    if (overrides.businessType !== undefined) patch.businessType = overrides.businessType;
-    if (overrides.businessId !== undefined) patch.businessId = overrides.businessId;
-    if (overrides.isOpen !== undefined) patch.isOpen = overrides.isOpen;
-    if (overrides.photoURL !== undefined) patch.photoURL = overrides.photoURL;
-    if (overrides.preferredLanguage !== undefined) patch.preferredLanguage = overrides.preferredLanguage;
+    if (overrides.status !== undefined) patch.status = clamp(overrides.status, 40);
+    if (overrides.profileCompleted !== undefined) patch.profileCompleted = Boolean(overrides.profileCompleted);
+    if (overrides.businessName !== undefined) patch.businessName = clamp(overrides.businessName, 120);
+    if (overrides.businessType !== undefined) patch.businessType = clamp(overrides.businessType, 80);
+    if (overrides.businessId !== undefined) patch.businessId = clamp(overrides.businessId, 128);
+    if (overrides.isOpen !== undefined) patch.isOpen = Boolean(overrides.isOpen);
+    if (overrides.photoURL !== undefined) patch.photoURL = clamp(overrides.photoURL, 999);
+    if (overrides.preferredLanguage !== undefined) patch.preferredLanguage = clamp(overrides.preferredLanguage, 16);
 
     const privatePiiPatch: Record<string, any> = {};
     if (patch.email !== undefined) privatePiiPatch.email = patch.email;
@@ -180,27 +187,28 @@ async function runUpsertFirebaseUserProfile(
   }
 
   const now = Date.now();
+  const clamp = (val: unknown, max: number) => String(val ?? '').trim().slice(0, max);
   const initialRole = normalizeClientRole(overrides.role || 'customer');
   const initialProfile: Record<string, any> = {
     uid: firebaseUser.uid,
-    email: firebaseUser.email || overrides.email || '',
-    displayName: (overrides.displayName || firebaseUser.displayName || 'Customer').trim(),
+    email: clamp(firebaseUser.email || overrides.email || '', 254),
+    displayName: clamp(overrides.displayName || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Customer', 120),
     role: initialRole,
     createdAt: now,
   };
 
-  if (overrides.name) initialProfile.name = overrides.name;
-  if (overrides.phone) initialProfile.phone = overrides.phone;
-  if (overrides.status) initialProfile.status = overrides.status;
-  if (overrides.profileCompleted !== undefined) initialProfile.profileCompleted = overrides.profileCompleted;
-  if (overrides.businessName) initialProfile.businessName = overrides.businessName;
-  if (overrides.businessType) initialProfile.businessType = overrides.businessType;
-  if (overrides.businessId) initialProfile.businessId = overrides.businessId;
-  if (overrides.isOpen !== undefined) initialProfile.isOpen = overrides.isOpen;
+  if (overrides.name) initialProfile.name = clamp(overrides.name, 120);
+  if (overrides.phone) initialProfile.phone = clamp(overrides.phone, 40);
+  if (overrides.status) initialProfile.status = clamp(overrides.status, 40);
+  if (overrides.profileCompleted !== undefined) initialProfile.profileCompleted = Boolean(overrides.profileCompleted);
+  if (overrides.businessName) initialProfile.businessName = clamp(overrides.businessName, 120);
+  if (overrides.businessType) initialProfile.businessType = clamp(overrides.businessType, 80);
+  if (overrides.businessId) initialProfile.businessId = clamp(overrides.businessId, 128);
+  if (overrides.isOpen !== undefined) initialProfile.isOpen = Boolean(overrides.isOpen);
   if (overrides.photoURL || firebaseUser.photoURL) {
-    initialProfile.photoURL = overrides.photoURL || firebaseUser.photoURL;
+    initialProfile.photoURL = clamp(overrides.photoURL || firebaseUser.photoURL, 999);
   }
-  if (overrides.preferredLanguage) initialProfile.preferredLanguage = overrides.preferredLanguage;
+  if (overrides.preferredLanguage) initialProfile.preferredLanguage = clamp(overrides.preferredLanguage, 16);
 
   const privatePii: Record<string, any> = {
     email: initialProfile.email,

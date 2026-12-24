@@ -30,7 +30,6 @@ import {
 } from './server/pricing';
 import {
   commitFirestoreAtomicWrites,
-  ensureFirebaseSupabaseRoleClaim,
   getGoogleAccessTokenForScope,
   isFirestoreAdminConfigured,
 } from './server/firestoreServer';
@@ -38,56 +37,81 @@ import {
   verifyFirebaseIdToken,
 } from './server/security';
 import {
-  createSupabaseStorageService,
+  createLocalStorageService,
   decodeBase64UploadPayload,
   StorageValidationError,
 } from './server/storage';
+import { createPlatformStore, type VerificationAction } from './server/platformStore';
 
 const ADMIN_ACTION_PREFIXES = ['ADMIN_', 'VERIFICATION_APPROVE', 'VERIFICATION_REJECT', 'VERIFICATION_SUSPEND', 'SETTLEMENT_'];
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   const paymentStore = createPersistentPaymentStore();
-  const storageService = createSupabaseStorageService();
+  const storageService = createLocalStorageService();
+  const platformStore = createPlatformStore();
   const storageInfo = paymentStore.getStorageInfo();
-  for (const warning of storageInfo.warnings) {
-    console.warn(`[PAYMENT_STORE_WARNING] ${warning}`);
-  }
   if (process.env.REQUIRE_DURABLE_PAYMENT_STORE === 'true' && !storageInfo.isDurableInProduction) {
     throw new Error(
       'REQUIRE_DURABLE_PAYMENT_STORE=true refused to start because payment storage is not durable or shared.'
     );
   }
-  const supabaseProbe = await storageService.probeSupabaseStorageStatus();
-  if (supabaseProbe.sqlSetupRequired) {
-    console.warn(
-      `[SUPABASE_STORAGE_NOTICE] ${supabaseProbe.error || 'Run supabase/storage_setup.sql in Supabase SQL Editor to create buckets & RLS policies.'}`
-    );
-  } else {
+  const activeStorageMode = storageService.getActiveMode();
+  let lastR2Health: Awaited<ReturnType<typeof storageService.r2.healthCheck>> | null = null;
+  if (activeStorageMode === 'r2') {
+    const r2Status = storageService.r2.getStatus();
     console.log(
-      `[SUPABASE_STORAGE] Connected (${supabaseProbe.supabaseUrl}) mode=${supabaseProbe.authMode} readyBuckets=${supabaseProbe.bucketsReady.length}/9`
+      `[STORAGE] Cloudflare R2 primary storage configured (public="${r2Status.publicBucketName}", private="${r2Status.privateBucketName}", region="${r2Status.region}")`
     );
+    if (r2Status.configWarning) {
+      console.warn(`[STORAGE] ${r2Status.configWarning}`);
+    }
+    storageService.r2.healthCheck().then(async (check) => {
+      const privateRoundTrip = await storageService.r2.privateRoundTripTest();
+      lastR2Health = { ...check, privateRoundTrip };
+      if (check.ok) {
+        console.log(`[STORAGE] R2 bucket health check OK (public="${check.publicBucket}", private="${check.privateBucket}", region="${check.region}")`);
+      } else {
+        console.warn(`[STORAGE] R2 bucket health check FAILED: ${check.error}`);
+      }
+      if (privateRoundTrip.ok) {
+        console.log(`[STORAGE] R2 private round-trip OK (bucket="${privateRoundTrip.bucket}", write=${privateRoundTrip.writeOk}, read=${privateRoundTrip.readOk}, hashMatches=${privateRoundTrip.hashMatches}, delete=${privateRoundTrip.deleteOk})`);
+      } else {
+        console.warn(`[STORAGE] R2 private round-trip FAILED (bucket="${privateRoundTrip.bucket}"): ${privateRoundTrip.error}`);
+      }
+    }).catch(() => {});
+  } else if (activeStorageMode === 'local-dev') {
+    console.log(`[STORAGE] Local dev fallback active at ${storageService.getStorageDir()} (R2 credentials not set)`);
+  } else {
+    const r2Status = storageService.r2.getStatus();
+    console.warn(`[STORAGE] Cloudflare R2 NOT configured. ${r2Status.configError || `Missing: ${r2Status.missingEnvVars.join(', ')}`}`);
   }
 
-  // Baseline security & mobile/Capacitor-friendly CORS headers
+  // Security headers & CORS allowlist (set CORS_ORIGINS in .env for your domain(s))
   const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
     .split(',')
-    .map((o) => o.trim())
+    .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
+  app.disable('x-powered-by');
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-XSS-Protection', '0');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(self)');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+    }
 
     const origin = req.headers.origin;
     if (origin) {
+      const normalizedOrigin = origin.replace(/\/+$/, '');
       const isAllowedLocalOrMobile =
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-        origin === 'capacitor://localhost' ||
-        origin === 'https://localhost';
-      const isConfiguredOrigin = configuredCorsOrigins.includes(origin);
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin) ||
+        normalizedOrigin === 'capacitor://localhost' ||
+        normalizedOrigin === 'https://localhost';
+      const isConfiguredOrigin = configuredCorsOrigins.includes(normalizedOrigin);
       if (isAllowedLocalOrMobile || isConfiguredOrigin) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
@@ -577,8 +601,7 @@ async function startServer() {
   const loginAttempts = new Map<string, RateLimitRecord>();
   const otpStore = new Map<string, { code: string; expiresAt: number; attempts: number }>();
   const activeSessions = new Map<string, Array<{ id: string; device: string; browser: string; ip: string; location: string; lastActive: number }>>();
-  const auditLogsStore: Array<any> = [];
-  const businessVerificationsStore = new Map<string, any>();
+  // Persistent SQLite platformStore replaces volatile in-memory audit/verification maps.
 
   // 1. Brute-Force Login & Lockout Check
   app.post('/api/auth/login-check', (req, res) => {
@@ -945,75 +968,138 @@ async function startServer() {
 
   // 8. Business Verification Workflow (Authenticated; ownerId pinned to verified uid)
   app.post('/api/verification/submit', requireAuth, (req, res) => {
-    const { businessId, businessType, businessName, ownerName, documents, country, city, registrationNumber } = req.body || {};
+    const {
+      businessId,
+      businessType,
+      businessName,
+      ownerName,
+      email,
+      phone,
+      documents,
+      country,
+      countryCode,
+      region,
+      city,
+      address,
+      registrationNumber,
+      businessRegistrationNumber,
+      idCountryOfIssue,
+      idType,
+      idNumber,
+      taxNumber,
+      supportingNotes,
+      logoUrl,
+      coverUrl,
+      bannerUrl,
+    } = req.body || {};
     if (!businessId || !businessName) {
       return res.status(400).json({ error: 'Missing business information' });
     }
 
-    const existing = businessVerificationsStore.get(businessId);
-    if (existing && existing.ownerId !== req.authUser!.uid && !resolveTrustedAdmin(req.authUser)) {
+    const existing = platformStore.getVerification(String(businessId));
+    if (existing && existing.ownerId && existing.ownerId !== req.authUser!.uid && !resolveTrustedAdmin(req.authUser)) {
       return res.status(403).json({ error: 'Permission denied: Business verification belongs to another owner.', code: 'FORBIDDEN' });
     }
 
+    const cleanIdNumber = typeof idNumber === 'string' ? idNumber.trim() : '';
+    if (cleanIdNumber && (cleanIdNumber.length < 3 || cleanIdNumber.length > 60)) {
+      return res.status(400).json({ error: 'Identification number must be between 3 and 60 characters.' });
+    }
+
     const ownerUid = req.authUser!.uid;
-    const record = {
-      businessId,
+    const record = platformStore.submitVerification({
+      businessId: String(businessId),
       businessType: businessType || 'RESTAURANT',
-      businessName,
+      businessName: String(businessName),
       ownerId: ownerUid,
       ownerName: ownerName || req.authUser!.name || req.authUser!.email || 'Business Owner',
-      country: country || 'South Africa',
-      city: city || 'Johannesburg',
-      registrationNumber: registrationNumber || 'PENDING',
-      status: 'UNDER_REVIEW', // Never auto-approve
-      documents: documents || [],
-      submittedAt: Date.now()
-    };
-
-    businessVerificationsStore.set(businessId, record);
-
-    auditLogsStore.unshift({
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: Date.now(),
-      action: 'VERIFICATION_SUBMITTED',
-      entityId: businessId,
-      entityType: businessType,
-      performedBy: ownerUid,
-      performedByName: businessName,
-      details: `Compliance verification submitted for ${businessName}. Status: UNDER_REVIEW`,
-      result: 'SUCCESS'
+      email: email || req.authUser!.email || '',
+      phone: phone || '',
+      country: country || '',
+      countryCode: countryCode || '',
+      region: region || '',
+      city: city || '',
+      address: address || '',
+      registrationNumber: businessRegistrationNumber || registrationNumber || '',
+      businessRegistrationNumber: businessRegistrationNumber || registrationNumber || '',
+      idCountryOfIssue: typeof idCountryOfIssue === 'string' ? idCountryOfIssue : undefined,
+      idType: typeof idType === 'string' ? idType : undefined,
+      idNumber: cleanIdNumber || undefined,
+      taxNumber: typeof taxNumber === 'string' ? taxNumber : undefined,
+      supportingNotes: typeof supportingNotes === 'string' ? supportingNotes : undefined,
+      logoUrl: typeof logoUrl === 'string' ? logoUrl : undefined,
+      coverUrl: typeof coverUrl === 'string' ? coverUrl : typeof bannerUrl === 'string' ? bannerUrl : undefined,
+      documents: Array.isArray(documents) ? documents : [],
     });
+
+    platformStore.appendAuditLog({
+      action: 'VERIFICATION_SUBMITTED',
+      entityId: record.businessId,
+      entityType: record.businessType,
+      performedBy: ownerUid,
+      performedByName: record.businessName,
+      role: 'MERCHANT',
+      details: `Compliance verification submitted for ${record.businessName}. Status: ${record.status}. Documents uploaded: ${record.documents.length}.`,
+      result: 'SUCCESS',
+    });
+
+    // Notify administrators when a business submits or resubmits verification documents
+    if (record.status !== 'APPROVED') {
+      platformStore.createNotification({
+        userId: 'ADMIN',
+        role: 'admin',
+        type: 'VERIFICATION_SUBMITTED',
+        title: `Verification Review Required: ${record.businessName}`,
+        message: `${record.ownerName || 'A business owner'} submitted ${record.businessType} verification (${record.documents.length} document${record.documents.length === 1 ? '' : 's'}) for administrator approval.`,
+        relatedEntityType: 'BUSINESS',
+        relatedEntityId: record.businessId,
+        priority: 'HIGH',
+      });
+    }
 
     res.json({
       success: true,
-      status: 'UNDER_REVIEW',
-      message: 'Business verification documents submitted. Awaiting manual compliance officer review.'
+      status: record.status,
+      record,
+      message: 'Business verification submitted. Awaiting administrator review.',
     });
   });
 
   app.get('/api/verification/status/:businessId', requireAuth, (req, res) => {
     const { businessId } = req.params;
-    const record = businessVerificationsStore.get(businessId);
+    const record = platformStore.getVerification(String(businessId));
     if (!record) {
       return res.json({
         businessId,
         status: 'APPLICATION_RECEIVED',
-        documents: []
+        documents: [],
       });
     }
 
     const isAdmin = Boolean(resolveTrustedAdmin(req.authUser));
-    if (record.ownerId !== req.authUser!.uid && !isAdmin) {
+    if (record.ownerId && record.ownerId !== req.authUser!.uid && !isAdmin) {
       return res.status(403).json({
         error: 'Permission denied: Cannot view verification documents of another business.',
-        code: 'FORBIDDEN'
+        code: 'FORBIDDEN',
       });
     }
 
     res.json(record);
   });
 
-  // 9. Admin Verification Actions (Verified Admin Only with operations/user privilege)
+  // 9. Admin Verification Queue & Actions (Verified Admin Only)
+  app.get('/api/admin/verifications', requireAdmin, (req, res) => {
+    const { status, type, search, limit } = req.query;
+    const items = platformStore.listVerifications({
+      status: status ? String(status) : undefined,
+      businessType: type ? String(type) : undefined,
+      search: search ? String(search) : undefined,
+      limit: limit ? Number(limit) : 200,
+    });
+    const counts = platformStore.getVerificationCountsByStatus();
+    res.json({ items, counts });
+  });
+
   app.post('/api/admin/verification/action', requireAdmin, (req, res) => {
     const admin = req.adminContext!;
     if (!admin.permissions.canManageOperations && !admin.permissions.canManageUsers) {
@@ -1022,65 +1108,150 @@ async function startServer() {
         code: 'INSUFFICIENT_ADMIN_ROLE',
       });
     }
-    const { businessId, action, reason } = req.body || {};
-    if (!businessId || !action) {
-      return res.status(400).json({ error: 'Missing required parameters' });
+    const { businessId, action, reason, businessName, businessType, ownerId, email, logoUrl, coverUrl, verifiedFileIds } = req.body || {};
+    const validActions = new Set<VerificationAction>([
+      'APPROVE',
+      'REJECT',
+      'REQUEST_DOCS',
+      'SUSPEND',
+      'RESTORE',
+      'MARK_UNDER_REVIEW',
+      'MARK_PENDING',
+    ]);
+    if (!businessId || !action || !validActions.has(String(action) as VerificationAction)) {
+      return res.status(400).json({ error: 'Missing or invalid required parameters (businessId, action).' });
     }
 
-    const record = businessVerificationsStore.get(businessId) || { businessId, businessName: 'Partner' };
-
-    if (action === 'APPROVE') {
-      record.status = 'APPROVED';
-      record.approvedAt = Date.now();
-      record.isVerified = true;
-    } else if (action === 'REJECT') {
-      record.status = 'REJECTED';
-      record.rejectionReason = reason || 'Documentation failed compliance checks.';
-      record.isVerified = false;
-    } else if (action === 'REQUEST_DOCS') {
-      record.status = 'VERIFICATION_REQUIRED';
-      record.notes = reason || 'Additional documentation requested.';
-      record.isVerified = false;
-    } else if (action === 'SUSPEND') {
-      record.status = 'SUSPENDED';
-      record.isVerified = false;
+    const cleanAction = String(action) as VerificationAction;
+    if ((cleanAction === 'REJECT' || cleanAction === 'REQUEST_DOCS') && !String(reason || '').trim()) {
+      return res.status(400).json({ error: `A reason is required when performing ${cleanAction}.` });
     }
 
-    businessVerificationsStore.set(businessId, record);
+    const existingRec = platformStore.getVerification(String(businessId));
+    const resolvedOwnerUid = typeof ownerId === 'string' && ownerId.trim() ? ownerId.trim() : existingRec?.ownerId || '';
+    const verifiedDocuments: Array<{
+      id: string;
+      type: string;
+      name: string;
+      url: string;
+      fileId: string;
+      status: 'PENDING' | 'VERIFIED' | 'REJECTED';
+      uploadedAt: number;
+    }> = [];
 
-    auditLogsStore.unshift({
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: Date.now(),
-      action: `VERIFICATION_${action}`,
-      entityId: businessId,
-      entityType: record.businessType || 'BUSINESS',
+    if (Array.isArray(verifiedFileIds)) {
+      for (const rawId of verifiedFileIds.slice(0, 20)) {
+        const fid = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!fid || !/^f_[a-z0-9_]+$/i.test(fid)) continue;
+        const meta = storageService.getMetadata(fid);
+        if (!meta || !meta.isPrivate) continue;
+        if (resolvedOwnerUid && meta.ownerUid !== resolvedOwnerUid) continue;
+        verifiedDocuments.push({
+          id: meta.fileId,
+          fileId: meta.fileId,
+          type: meta.entityType || 'VERIFICATION_DOCUMENT',
+          name: meta.originalFilename,
+          url: `/api/storage/files/${encodeURIComponent(meta.fileId)}`,
+          status: cleanAction === 'APPROVE' || cleanAction === 'RESTORE' ? 'VERIFIED' : 'PENDING',
+          uploadedAt: meta.createdAt,
+        });
+      }
+    }
+
+    try {
+      const result = platformStore.applyVerificationAction({
+        businessId: String(businessId),
+        action: cleanAction,
+        reason: typeof reason === 'string' ? reason : undefined,
+        adminUid: admin.uid,
+        adminLabel: `${admin.email || 'Admin'} (${admin.role})`,
+        adminRole: admin.role,
+        businessName: typeof businessName === 'string' ? businessName : undefined,
+        businessType: typeof businessType === 'string' ? businessType : undefined,
+        ownerId: resolvedOwnerUid || undefined,
+        email: typeof email === 'string' ? email : undefined,
+        logoUrl: typeof logoUrl === 'string' ? logoUrl : undefined,
+        coverUrl: typeof coverUrl === 'string' ? coverUrl : undefined,
+        verifiedDocuments,
+      });
+
+      res.json({
+        success: true,
+        reviewedByName: result.record.reviewedByName,
+        approvedAt: result.record.approvedAt,
+        ...result,
+      });
+    } catch (err: any) {
+      const status = typeof err?.httpStatus === 'number' ? err.httpStatus : 500;
+      return res.status(status).json({
+        success: false,
+        errorCode: err?.code || 'VERIFICATION_ACTION_FAILED',
+        error: err?.message || 'Could not apply verification action.',
+      });
+    }
+  });
+
+  app.get('/api/admin/notifications', requireAdmin, (req, res) => {
+    const maxItems = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const notifications = platformStore.listAdminNotifications(maxItems);
+    res.json({ notifications });
+  });
+
+  // 9b. Admin Platform Settings & Summary
+  app.get('/api/admin/platform-settings', requireAdmin, (_req, res) => {
+    res.json({ settings: platformStore.getPlatformSettings() });
+  });
+
+  app.put('/api/admin/platform-settings', requireAdmin, (req, res) => {
+    const admin = req.adminContext!;
+    const settings = platformStore.updatePlatformSettings(req.body || {}, admin.email || admin.uid);
+    platformStore.appendAuditLog({
+      action: 'ADMIN_SETTINGS_UPDATED',
+      entityId: 'global',
+      entityType: 'PLATFORM_SETTINGS',
       performedBy: admin.uid,
       performedByName: `${admin.email || 'Admin'} (${admin.role})`,
-      details: `Compliance ${action} applied to ${record.businessName}. Result: ${record.status}. Reason: ${reason || 'Manual Review'}`,
-      result: 'SUCCESS'
+      role: admin.role,
+      details: `Platform settings updated (manualApproval=${settings.requireManualBusinessApproval}, registrations=${settings.allowNewMerchantRegistrations}, maintenance=${settings.maintenanceMode}, commission=${settings.defaultCommissionPercent}%).`,
+      result: 'SUCCESS',
     });
+    res.json({ success: true, settings });
+  });
 
-    res.json({ success: true, record });
+  app.get('/api/admin/users/summary', requireAdmin, (_req, res) => {
+    const verificationCounts = platformStore.getVerificationCountsByStatus();
+    const recentLogs = platformStore.listAuditLogs({ limit: 10 });
+    res.json({
+      verifications: verificationCounts,
+      recentActivityCount: recentLogs.length,
+      storageMode: storageService.getActiveMode(),
+      r2Configured: storageService.r2.isConfigured(),
+    });
+  });
+
+  // 9c. Persistent User Notifications API
+  app.get('/api/notifications/my', requireAuth, (req, res) => {
+    const maxItems = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const notifications = platformStore.listUserNotifications(req.authUser!.uid, maxItems);
+    res.json({ notifications });
+  });
+
+  app.post('/api/notifications/read', requireAuth, (req, res) => {
+    const { id } = req.body || {};
+    if (!id) return res.status(400).json({ error: 'Notification id is required' });
+    const updated = platformStore.markNotificationRead(String(id), req.authUser!.uid);
+    res.json({ success: true, updated });
   });
 
   // 10. Admin Audit Logs (Verified Admin Only)
   app.get('/api/admin/audit-logs', requireAdmin, (req, res) => {
     const { search, action, limit = 100 } = req.query;
-    let logs = [...auditLogsStore];
-
-    if (action && action !== 'ALL') {
-      logs = logs.filter(l => l.action === action);
-    }
-    if (search) {
-      const q = String(search).toLowerCase();
-      logs = logs.filter(l => 
-        (l.details && l.details.toLowerCase().includes(q)) ||
-        (l.performedByName && l.performedByName.toLowerCase().includes(q)) ||
-        (l.entityId && l.entityId.toLowerCase().includes(q))
-      );
-    }
-
-    res.json({ logs: logs.slice(0, Number(limit)) });
+    const logs = platformStore.listAuditLogs({
+      action: action ? String(action) : undefined,
+      search: search ? String(search) : undefined,
+      limit: Number(limit) || 100,
+    });
+    res.json({ logs });
   });
 
   app.post('/api/audit-logs/log', requireAuth, (req, res) => {
@@ -1095,24 +1266,17 @@ async function startServer() {
       });
     }
 
-    // Safety check: Never log sensitive credentials
-    const cleanDetails = String(details || '').replace(/(password|cvv|secret|token)\s*=\s*[\w\d.-]+/gi, '$1=[REDACTED]');
-
-    const logEntry = {
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: Date.now(),
+    const logEntry = platformStore.appendAuditLog({
       action: safeAction,
-      entityId: entityId || req.authUser!.uid,
-      entityType: entityType || 'USER',
+      entityId: String(entityId || req.authUser!.uid),
+      entityType: String(entityType || 'USER'),
       performedBy: req.authUser!.uid,
       performedByName: req.authUser!.email || req.authUser!.name || 'Authenticated User',
-      details: cleanDetails,
-      result: result || 'SUCCESS',
-      metadata: metadata || {}
-    };
-
-    auditLogsStore.unshift(logEntry);
-    if (auditLogsStore.length > 5000) auditLogsStore.pop();
+      role: admin ? admin.role : 'USER',
+      details: String(details || ''),
+      result: String(result || 'SUCCESS'),
+      metadata: metadata || {},
+    });
 
     res.json({ success: true, logId: logEntry.id });
   });
@@ -1130,14 +1294,13 @@ async function startServer() {
       });
     }
 
-    auditLogsStore.unshift({
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: Date.now(),
+    platformStore.appendAuditLog({
       action: 'ACCOUNT_DELETION_ANONYMIZED',
       entityId: requestedUserId,
       entityType: 'USER',
       performedBy: req.authUser!.uid,
       performedByName: isAdmin ? 'Administrator' : 'Self-Service Request',
+      role: isAdmin ? 'ADMIN' : 'USER',
       details: `Account closure requested for ${requestedUserId}. Reason: ${reason || 'Unspecified'}. Personal data marked for anonymization; financial order records preserved for taxation compliance.`,
       result: 'SUCCESS'
     });
@@ -1442,39 +1605,227 @@ Return a structured response in plain JSON without markdown formatting:
   });
 
   // =========================================================================
-  // 3. SUPABASE STORAGE INTEGRATION (SOLE STORAGE PROVIDER + FIREBASE AUTH)
+  // 3. LOCAL SERVER DISK STORAGE (.local-data/storage)
   // =========================================================================
-  app.post('/api/auth/supabase-claim', requireAuth, async (req, res) => {
-    const authUser = req.authUser!;
-    const result = await ensureFirebaseSupabaseRoleClaim(authUser.uid, authUser.claims || {});
+  // Public files: /api/local-files/:bucket/*
+  app.get('/api/local-files/:bucket/*', async (req, res) => {
+    const bucket = String(req.params.bucket || '').trim();
+    const rawObjectPath = String((req.params as Record<string, string>)[0] || '').trim();
+    if (!bucket || !rawObjectPath) {
+      return res.status(400).json({ error: 'Invalid file location.' });
+    }
+    const result = await storageService.readPublicFileBytes(bucket, decodeURIComponent(rawObjectPath));
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({ errorCode: result.code, error: result.error });
+    }
+    res.setHeader('Content-Type', result.mimeType);
+    res.setHeader('Content-Length', String(result.bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="${result.filename.replace(/"/g, '')}"`);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.send(result.bytes);
+  });
+
+  // Private files via short-lived HMAC signed URL: /api/local-files-private/:fileId?exp=...&sig=...
+  app.get('/api/local-files-private/:fileId', async (req, res) => {
+    const fileId = String(req.params.fileId || '').trim();
+    const exp = Number(req.query.exp);
+    const sig = String(req.query.sig || '').trim();
+    if (!fileId || !storageService.verifySignedToken(fileId, exp, sig)) {
+      return res.status(403).json({ error: 'This file link is invalid or has expired.' });
+    }
+    const meta = storageService.getMetadata(fileId);
+    if (!meta) {
+      return res.status(404).json({ error: 'File not found.' });
+    }
+    const result = await storageService.readFileBytes(fileId, { uid: meta.ownerUid, isAdmin: true });
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({ errorCode: result.code, error: result.error });
+    }
+    const disposition = req.query.download === '1' || req.query.download === 'true' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', result.metadata.mimeType);
+    res.setHeader('Content-Length', String(result.bytes.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${result.metadata.originalFilename.replace(/"/g, '')}"`);
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    return res.send(result.bytes);
+  });
+
+  app.get('/api/storage/config', (_req, res) => {
     res.json({
-      success: true,
-      uid: authUser.uid,
-      hasAuthenticatedRoleClaim: authUser.claims?.role === 'authenticated' || result.updated,
-      updated: result.updated,
-      reason: result.reason,
+      ...storageService.getPublicConfig(),
+      ...(lastR2Health ? { r2HealthCheck: lastR2Health } : {}),
     });
   });
 
-  app.get('/api/storage/config', async (req, res) => {
-    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-    const config = await storageService.getPublicConfig(forceRefresh);
-    res.json(config);
+  app.get('/api/storage/health', requireAdmin, async (_req, res) => {
+    const status = storageService.r2.getStatus();
+    if (!status.configured) {
+      return res.status(503).json({
+        ok: false,
+        provider: 'CLOUDFLARE_R2',
+        configured: false,
+        missingEnvVars: status.missingEnvVars,
+        region: status.region,
+        configWarning: status.configWarning,
+        configError: status.configError,
+        error: status.configError || `Cloudflare R2 is not configured. Missing: ${status.missingEnvVars.join(', ')}`,
+      });
+    }
+    const check = await storageService.r2.healthCheck();
+    lastR2Health = check;
+    return res.status(check.ok ? 200 : 502).json({
+      ok: check.ok,
+      provider: 'CLOUDFLARE_R2',
+      configured: true,
+      region: check.region,
+      publicBucket: status.publicBucketName,
+      privateBucket: status.privateBucketName,
+      effectivePrivateBucket: check.effectivePrivateBucket,
+      privateBucketFallbackActive: check.privateBucketFallbackActive,
+      publicBucketOk: check.publicBucketOk,
+      privateBucketOk: check.privateBucketOk,
+      configWarning: status.configWarning,
+      endpointHost: status.endpointHost,
+      error: check.error || null,
+    });
   });
 
-  app.post('/api/storage/verify-auth', requireAuth, async (req, res) => {
+  app.post('/api/storage/self-test', requireAdmin, async (req, res) => {
     const authUser = req.authUser!;
-    const firebaseIdToken = extractBearerToken(req);
-    if (!firebaseIdToken) {
-      return res.status(401).json({ success: false, errorCode: 'AUTH_REQUIRED', error: 'Firebase ID token is required.' });
+    if (!storageService.r2.isConfigured()) {
+      const status = storageService.r2.getStatus();
+      return res.status(503).json({
+        ok: false,
+        error: status.configError || `Cloudflare R2 is not configured. Missing: ${status.missingEnvVars.join(', ')}`,
+      });
     }
-    const rawBucket = typeof req.body?.bucket === 'string' ? req.body.bucket : 'profile-images';
-    const report = await storageService.verifyFirebaseJwtIntegration(
-      firebaseIdToken,
-      authUser.uid,
-      rawBucket === 'product-images' ? 'product-images' : 'profile-images'
+    // Minimal valid 1x1 PNG bytes for round-trip upload -> retrieve -> delete test
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
+      'base64'
     );
-    return res.json({ success: report.thirdPartyJwtAccepted && report.rlsWriteReady, ...report });
+    try {
+      const uploaded = await storageService.uploadFile({
+        ownerUid: authUser.uid,
+        ownerEmail: authUser.email,
+        filename: 'r2-health-check.png',
+        mimeType: 'image/png',
+        bucket: 'profile-images',
+        entityType: 'health_check',
+        deduplicate: false,
+        bytes: pngBytes,
+      });
+      const fetched = await storageService.readFileBytes(uploaded.fileId, { uid: authUser.uid, isAdmin: true });
+      const hashMatches =
+        fetched.ok &&
+        crypto.createHash('sha256').update(fetched.bytes).digest('hex') === uploaded.sha256;
+      const deleted = await storageService.deleteFile(uploaded.fileId, { uid: authUser.uid, isAdmin: true });
+      const privateRoundTrip = await storageService.r2.privateRoundTripTest();
+      const overallOk = hashMatches && deleted.ok && privateRoundTrip.ok;
+      return res.status(overallOk ? 200 : 502).json({
+        ok: overallOk,
+        provider: uploaded.provider,
+        uploadOk: true,
+        retrieveOk: fetched.ok,
+        hashMatches,
+        deleteOk: deleted.ok,
+        region: storageService.r2.getStatus().region,
+        publicBucket: storageService.r2.getStatus().publicBucketName,
+        privateBucket: storageService.r2.getStatus().privateBucketName,
+        privateRoundTrip,
+        configWarning: storageService.r2.getStatus().configWarning,
+      });
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        error: err?.message || 'Cloudflare R2 self-test failed.',
+      });
+    }
+  });
+
+  app.post('/api/storage/verify-auth', requireAuth, (_req, res) => {
+    const mode = storageService.getActiveMode();
+    return res.json({
+      success: true,
+      mode,
+      r2Configured: storageService.r2.isConfigured(),
+      storageReady: mode === 'r2' || mode === 'local-dev',
+    });
+  });
+
+  app.post('/api/storage/presign-upload', requireAuth, async (req, res) => {
+    try {
+      const authUser = req.authUser!;
+      const { filename, mimeType, sizeBytes, bucket, folder, entityId, entityType, expiresInSeconds } = req.body || {};
+      if (!filename || !mimeType || !sizeBytes) {
+        return res.status(400).json({
+          success: false,
+          errorCode: 'INVALID_REQUEST',
+          error: 'filename, mimeType, and sizeBytes are required.',
+        });
+      }
+      const result = await storageService.createPresignedUpload({
+        ownerUid: authUser.uid,
+        ownerEmail: authUser.email,
+        filename: String(filename),
+        mimeType: String(mimeType),
+        sizeBytes: Number(sizeBytes),
+        bucket: bucket || folder || 'application-media',
+        entityId: entityId ? String(entityId) : undefined,
+        entityType: entityType ? String(entityType) : undefined,
+        expiresInSeconds: expiresInSeconds ? Number(expiresInSeconds) : undefined,
+      });
+      if (result.ok === false) {
+        return res.status(result.httpStatus).json({
+          success: false,
+          errorCode: result.code,
+          error: result.error,
+        });
+      }
+      return res.status(201).json({
+        success: true,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        errorCode: 'PRESIGN_FAILED',
+        error: err?.message || 'Unable to create presigned upload URL.',
+      });
+    }
+  });
+
+  app.post('/api/storage/confirm-upload', requireAuth, async (req, res) => {
+    const authUser = req.authUser!;
+    const adminCtx = resolveTrustedAdmin(authUser);
+    const { fileId } = req.body || {};
+    if (!fileId || typeof fileId !== 'string') {
+      return res.status(400).json({ success: false, error: 'fileId is required.' });
+    }
+    const result = await storageService.confirmPresignedUpload(fileId, {
+      uid: authUser.uid,
+      isAdmin: Boolean(adminCtx),
+    });
+    if (result.ok === false) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        errorCode: result.code,
+        error: result.error,
+      });
+    }
+    return res.json({
+      success: true,
+      fileId: result.file.fileId,
+      provider: result.file.provider,
+      bucket: result.file.bucket,
+      objectPath: result.file.objectPath,
+      url: result.url,
+      publicUrl: result.file.publicUrl,
+      isPrivate: result.file.isPrivate,
+      mimeType: result.file.mimeType,
+      sizeBytes: result.file.sizeBytes,
+    });
   });
 
   app.post(
@@ -1487,7 +1838,6 @@ Return a structured response in plain JSON without markdown formatting:
     async (req, res) => {
       try {
         const authUser = req.authUser!;
-        const firebaseIdToken = extractBearerToken(req) || undefined;
         const contentType = String(req.headers['content-type'] || '').toLowerCase();
 
         let filename = '';
@@ -1575,7 +1925,6 @@ Return a structured response in plain JSON without markdown formatting:
         const result = await storageService.uploadFile({
           ownerUid: authUser.uid,
           ownerEmail: authUser.email,
-          firebaseIdToken,
           filename,
           mimeType: mimeType || undefined,
           bucket: bucketOrFolder,
@@ -1608,12 +1957,11 @@ Return a structured response in plain JSON without markdown formatting:
   app.post('/api/storage/signed-url', requireAuth, async (req, res) => {
     const authUser = req.authUser!;
     const adminCtx = resolveTrustedAdmin(authUser);
-    const firebaseIdToken = extractBearerToken(req) || undefined;
-    const { fileId, bucket, objectPath, expiresInSeconds } = req.body || {};
+    const { fileId, bucket, objectPath, expiresInSeconds, download, filename } = req.body || {};
 
     const result = await storageService.getSignedAccessUrl(
-      { fileId, bucket, objectPath, expiresInSeconds },
-      { uid: authUser.uid, isAdmin: Boolean(adminCtx), firebaseIdToken }
+      { fileId, bucket, objectPath, expiresInSeconds, download: Boolean(download), filename: typeof filename === 'string' ? filename : undefined },
+      { uid: authUser.uid, isAdmin: Boolean(adminCtx) }
     );
 
     if (result.ok === false) {
@@ -1676,13 +2024,13 @@ Return a structured response in plain JSON without markdown formatting:
       return res.status(400).json({ error: 'Invalid fileId' });
     }
 
-    let requester: { uid: string; isAdmin?: boolean; firebaseIdToken?: string } | null = null;
+    let requester: { uid: string; isAdmin?: boolean } | null = null;
     const token = extractBearerToken(req);
     if (token) {
       try {
         const verified = await verifyFirebaseIdToken(token);
         const adminCtx = resolveTrustedAdmin(verified);
-        requester = { uid: verified.uid, isAdmin: Boolean(adminCtx), firebaseIdToken: token };
+        requester = { uid: verified.uid, isAdmin: Boolean(adminCtx) };
       } catch {
         requester = null;
       }
@@ -1715,12 +2063,10 @@ Return a structured response in plain JSON without markdown formatting:
     const fileId = String(req.params.fileId || '').trim();
     const authUser = req.authUser!;
     const adminCtx = resolveTrustedAdmin(authUser);
-    const firebaseIdToken = extractBearerToken(req) || undefined;
 
     const result = await storageService.deleteFile(fileId, {
       uid: authUser.uid,
       isAdmin: Boolean(adminCtx),
-      firebaseIdToken,
     });
 
     if (result.ok === false) {
@@ -1743,12 +2089,11 @@ Return a structured response in plain JSON without markdown formatting:
   app.post('/api/storage/delete-by-url', requireAuth, async (req, res) => {
     const authUser = req.authUser!;
     const adminCtx = resolveTrustedAdmin(authUser);
-    const firebaseIdToken = extractBearerToken(req) || undefined;
     const { url, bucket, objectPath } = req.body || {};
 
     const result = await storageService.deleteByLocation(
       { url, bucket, objectPath },
-      { uid: authUser.uid, isAdmin: Boolean(adminCtx), firebaseIdToken }
+      { uid: authUser.uid, isAdmin: Boolean(adminCtx) }
     );
 
     if (result.ok === false) {
@@ -1771,11 +2116,10 @@ Return a structured response in plain JSON without markdown formatting:
   app.post('/api/storage/cleanup', requireAuth, async (req, res) => {
     const authUser = req.authUser!;
     const adminCtx = resolveTrustedAdmin(authUser);
-    const firebaseIdToken = extractBearerToken(req) || undefined;
     const { referencedUrlsOrPaths, olderThanHours, targetOwnerUid } = req.body || {};
 
     const report = await storageService.cleanupUnusedFiles({
-      requester: { uid: authUser.uid, isAdmin: Boolean(adminCtx), firebaseIdToken },
+      requester: { uid: authUser.uid, isAdmin: Boolean(adminCtx) },
       referencedUrlsOrPaths: Array.isArray(referencedUrlsOrPaths) ? referencedUrlsOrPaths : [],
       olderThanMs:
         typeof olderThanHours === 'number' && olderThanHours > 0
@@ -1786,6 +2130,7 @@ Return a structured response in plain JSON without markdown formatting:
 
     return res.json({
       success: true,
+      scanned: report.deletedCount,
       ...report,
     });
   });
@@ -2326,38 +2671,42 @@ Return a structured response in plain JSON without markdown formatting:
     });
     app.use(vite.middlewares);
   } else {
-    // Production: Serve static files from 'dist'
+    // Production: Serve static files from 'dist', returning JSON 404 for unknown /api/* paths
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'API route not found.' });
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  // Background reconciliation for durable Firestore settlement outbox jobs
-  const runScheduledReconciliation = async () => {
-    try {
-      const report = await paymentStore.reconcilePendingFirestoreSyncs({ forceAll: false });
-      if (report.attempted > 0) {
-        console.log(
-          `[PAYMENT_SYNC_RECONCILER] attempted=${report.attempted} synced=${report.synced} retryScheduled=${report.retryScheduled} failedPermanent=${report.failedPermanent} conflicts=${report.conflicts}`
-        );
+  // Optional background reconciliation (runs only when Firebase Admin credentials are provided)
+  if (isFirestoreAdminConfigured()) {
+    const runScheduledReconciliation = async () => {
+      try {
+        await paymentStore.reconcilePendingFirestoreSyncs({ forceAll: false });
+      } catch (err: any) {
+        console.error('[PAYMENT_SYNC_RECONCILER_ERROR]', err?.message || err);
       }
-    } catch (err: any) {
-      console.error('[PAYMENT_SYNC_RECONCILER_ERROR]', err?.message || err);
+    };
+    void runScheduledReconciliation();
+    const syncTimer = setInterval(runScheduledReconciliation, 30_000);
+    if (typeof syncTimer.unref === 'function') {
+      syncTimer.unref();
     }
-  };
-  void runScheduledReconciliation();
-  const syncTimer = setInterval(runScheduledReconciliation, 30_000);
-  if (typeof syncTimer.unref === 'function') {
-    syncTimer.unref();
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(
-      `EABAY Server running on port ${PORT} (paymentStore=${storageInfo.backend}, shared=${storageInfo.isSharedAcrossInstances})`
-    );
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`EABAY Server running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer();

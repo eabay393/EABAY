@@ -2,20 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { loadFirebaseProjectId } from './security.ts';
+import { CloudflareR2Client, createCloudflareR2Client } from './r2Storage';
 
-export const ALLOWED_MIME_TYPES = [
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-  'application/pdf',
-] as const;
-
-export type AllowedMimeType = (typeof ALLOWED_MIME_TYPES)[number];
-
-export const PUBLIC_SUPABASE_BUCKETS = [
+export const PUBLIC_STORAGE_BUCKETS = [
   'product-images',
   'restaurant-images',
   'business-banners',
@@ -23,116 +12,216 @@ export const PUBLIC_SUPABASE_BUCKETS = [
   'application-media',
 ] as const;
 
-export const PRIVATE_SUPABASE_BUCKETS = [
+export const PRIVATE_STORAGE_BUCKETS = [
   'private-documents',
   'payment-receipts',
   'verification-documents',
   'printing-files',
 ] as const;
 
-export const ALL_SUPABASE_BUCKETS = [
-  ...PUBLIC_SUPABASE_BUCKETS,
-  ...PRIVATE_SUPABASE_BUCKETS,
+export const ALL_STORAGE_BUCKETS = [
+  ...PUBLIC_STORAGE_BUCKETS,
+  ...PRIVATE_STORAGE_BUCKETS,
 ] as const;
 
-export type SupabaseBucketId = (typeof ALL_SUPABASE_BUCKETS)[number];
+export type StorageBucketId = (typeof ALL_STORAGE_BUCKETS)[number];
+export type StorageProviderKind = 'CLOUDFLARE_R2' | 'LOCAL_DEV_FALLBACK';
 
-export interface SupabaseBucketRule {
-  public: boolean;
+export interface StorageBucketRule {
+  id: StorageBucketId;
+  isPrivate: boolean;
+  maxSizeBytes: number;
   maxSizeMb: number;
-  allowedMimes: readonly AllowedMimeType[];
+  allowedMimes: string[];
 }
 
-export const SUPABASE_BUCKET_RULES: Record<SupabaseBucketId, SupabaseBucketRule> = {
+const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const DOC_MIMES = [...IMAGE_MIMES, 'application/pdf'];
+
+export const STORAGE_BUCKET_RULES: Record<StorageBucketId, StorageBucketRule> = {
   'product-images': {
-    public: true,
+    id: 'product-images',
+    isPrivate: false,
+    maxSizeBytes: 10 * 1024 * 1024,
     maxSizeMb: 10,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    allowedMimes: IMAGE_MIMES,
   },
   'restaurant-images': {
-    public: true,
+    id: 'restaurant-images',
+    isPrivate: false,
+    maxSizeBytes: 10 * 1024 * 1024,
     maxSizeMb: 10,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    allowedMimes: IMAGE_MIMES,
   },
   'business-banners': {
-    public: true,
+    id: 'business-banners',
+    isPrivate: false,
+    maxSizeBytes: 10 * 1024 * 1024,
     maxSizeMb: 10,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    allowedMimes: IMAGE_MIMES,
   },
   'profile-images': {
-    public: true,
+    id: 'profile-images',
+    isPrivate: false,
+    maxSizeBytes: 5 * 1024 * 1024,
     maxSizeMb: 5,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    allowedMimes: IMAGE_MIMES,
   },
   'application-media': {
-    public: true,
+    id: 'application-media',
+    isPrivate: false,
+    maxSizeBytes: 10 * 1024 * 1024,
     maxSizeMb: 10,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    allowedMimes: IMAGE_MIMES,
   },
   'private-documents': {
-    public: false,
+    id: 'private-documents',
+    isPrivate: true,
+    maxSizeBytes: 15 * 1024 * 1024,
     maxSizeMb: 15,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'],
+    allowedMimes: DOC_MIMES,
   },
   'payment-receipts': {
-    public: false,
+    id: 'payment-receipts',
+    isPrivate: true,
+    maxSizeBytes: 15 * 1024 * 1024,
     maxSizeMb: 15,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'],
+    allowedMimes: DOC_MIMES,
   },
   'verification-documents': {
-    public: false,
+    id: 'verification-documents',
+    isPrivate: true,
+    maxSizeBytes: 15 * 1024 * 1024,
     maxSizeMb: 15,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'],
+    allowedMimes: DOC_MIMES,
   },
   'printing-files': {
-    public: false,
+    id: 'printing-files',
+    isPrivate: true,
+    maxSizeBytes: 15 * 1024 * 1024,
     maxSizeMb: 15,
-    allowedMimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'],
+    allowedMimes: DOC_MIMES,
   },
 };
 
-const BUCKET_ALIASES: Record<string, SupabaseBucketId> = {
-  // Canonical 9 Supabase buckets
+const FOLDER_TO_BUCKET_ALIAS: Record<string, StorageBucketId> = {
   'product-images': 'product-images',
-  'restaurant-images': 'restaurant-images',
-  'business-banners': 'business-banners',
-  'profile-images': 'profile-images',
-  'application-media': 'application-media',
-  'private-documents': 'private-documents',
-  'payment-receipts': 'payment-receipts',
-  'verification-documents': 'verification-documents',
-  'printing-files': 'printing-files',
-  // Legacy folder aliases mapped safely
-  profile_pictures: 'profile-images',
-  profiles: 'profile-images',
-  avatars: 'profile-images',
-  product_images: 'product-images',
   products: 'product-images',
-  restaurant_images: 'restaurant-images',
+  product: 'product-images',
+  items: 'product-images',
+  'restaurant-images': 'restaurant-images',
   restaurants: 'restaurant-images',
-  menu_items: 'restaurant-images',
+  restaurant: 'restaurant-images',
+  menu: 'restaurant-images',
+  'business-banners': 'business-banners',
+  businesses: 'business-banners',
+  business: 'business-banners',
+  'business-files': 'business-banners',
   banners: 'business-banners',
-  business_banners: 'business-banners',
-  reviews: 'application-media',
+  logos: 'business-banners',
+  hotels: 'business-banners',
+  'profile-images': 'profile-images',
+  profiles: 'profile-images',
+  profile: 'profile-images',
+  avatars: 'profile-images',
+  avatar: 'profile-images',
+  'application-media': 'application-media',
+  media: 'application-media',
   general: 'application-media',
-  giveaway: 'application-media',
-  delivery_proofs: 'application-media',
-  verification_documents: 'verification-documents',
-  verification: 'verification-documents',
-  compliance: 'verification-documents',
-  payment_proofs: 'payment-receipts',
-  receipts: 'payment-receipts',
-  pdfs: 'private-documents',
+  uploads: 'application-media',
+  reviews: 'application-media',
+  'private-documents': 'private-documents',
   documents: 'private-documents',
+  docs: 'private-documents',
   resumes: 'private-documents',
-  cv: 'private-documents',
   support_attachments: 'private-documents',
-  support: 'private-documents',
-  custom_cards: 'printing-files',
+  'payment-receipts': 'payment-receipts',
+  receipts: 'payment-receipts',
+  receipt: 'payment-receipts',
+  'verification-documents': 'verification-documents',
+  verification: 'verification-documents',
+  verification_documents: 'verification-documents',
+  kyc: 'verification-documents',
+  'printing-files': 'printing-files',
   printing: 'printing-files',
+  print: 'printing-files',
 };
 
-const MIME_TO_EXT: Record<AllowedMimeType, string> = {
+export function resolveStorageBucket(bucketOrFolder?: string): StorageBucketId {
+  const key = String(bucketOrFolder || 'application-media')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  return FOLDER_TO_BUCKET_ALIAS[key] || 'application-media';
+}
+
+export function isPrivateBucket(bucket: StorageBucketId): boolean {
+  return (PRIVATE_STORAGE_BUCKETS as readonly string[]).includes(bucket);
+}
+
+export function resolveDefaultStorageDir(): string {
+  const configured = String(process.env.LOCAL_STORAGE_DIR || '').trim();
+  if (configured) {
+    return path.resolve(configured);
+  }
+  const localDataDir = String(process.env.LOCAL_DATA_DIR || '').trim();
+  if (localDataDir) {
+    return path.resolve(localDataDir, 'storage');
+  }
+  return path.resolve(process.cwd(), '.local-data', 'storage');
+}
+
+export function resolveDefaultDbPath(): string {
+  const configured = String(process.env.SQLITE_DB_PATH || process.env.EABAY_DB_PATH || '').trim();
+  if (configured) {
+    return configured === ':memory:' ? ':memory:' : path.resolve(configured);
+  }
+  const dataDir = String(process.env.LOCAL_DATA_DIR || process.env.DATA_DIR || '').trim();
+  if (dataDir) {
+    return path.resolve(dataDir, 'eabay.sqlite');
+  }
+  return path.resolve(process.cwd(), '.local-data', 'eabay.sqlite');
+}
+
+/**
+ * Local disk fallback is strictly opt-in for non-production development only.
+ * In production, Cloudflare R2 credentials MUST be configured.
+ */
+export function isLocalDevFallbackAllowed(): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  return String(process.env.ALLOW_LOCAL_STORAGE_FALLBACK || '').trim().toLowerCase() === 'true';
+}
+
+const EPHEMERAL_SIGNING_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSigningSecret(): string {
+  const configured = String(process.env.LOCAL_FILE_SIGNING_SECRET || '').trim();
+  if (configured.length >= 16) return configured;
+  return EPHEMERAL_SIGNING_SECRET;
+}
+
+export function sanitizeFilename(rawName: string, fallbackExt = '.bin'): string {
+  const base = path.basename(String(rawName || 'file')).replace(/[\x00-\x1f\x7f]/g, '');
+  const extMatch = base.match(/(\.[a-zA-Z0-9]{1,8})$/);
+  const ext = (extMatch ? extMatch[1] : fallbackExt).toLowerCase();
+  const stem = base
+    .slice(0, extMatch ? -extMatch[1].length : undefined)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${stem || 'file'}${ext}`;
+}
+
+export function sanitizePathSegment(raw: string): string {
+  const clean = String(raw || '').replace(/[^a-zA-Z0-9_.-]/g, '_');
+  if (!clean || clean === '.' || clean === '..' || clean.includes('..')) {
+    return 'user';
+  }
+  return clean.slice(0, 96);
+}
+
+const MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
@@ -140,89 +229,10 @@ const MIME_TO_EXT: Record<AllowedMimeType, string> = {
   'application/pdf': '.pdf',
 };
 
-export const DEFAULT_SUPABASE_URL = 'https://wnqphtuojbiiftxnpnnp.supabase.co';
-export const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_2SNHNlf4BsMgSs1_vrIKUw_YJjmnmCQ';
-
-export function normalizeSupabaseBaseUrl(rawUrl?: string): string {
-  const cleaned = String(rawUrl || DEFAULT_SUPABASE_URL)
-    .trim()
-    .replace(/^[,\s]+|[,\s]+$/g, '')
-    .replace(/^['"]+|['"]+$/g, '')
-    .trim()
-    .replace(/\/+$/, '');
-  return cleaned.replace(/\/rest\/v1$/i, '') || DEFAULT_SUPABASE_URL;
-}
-
-function parseQuotaMb(rawValue: unknown, fallbackMb = 100): number {
-  if (typeof rawValue === 'number') {
-    return Number.isFinite(rawValue) && rawValue > 0 ? rawValue : fallbackMb;
-  }
-  const numericStr = String(rawValue ?? '')
-    .trim()
-    .replace(/[^0-9.]/g, '');
-  const parsed = Number(numericStr);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMb;
-}
-
-export function extractSupabaseLocationFromUrl(
-  rawUrl?: string | null
-): { bucket: SupabaseBucketId; objectPath: string } | null {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const protoMatch = rawUrl.match(/^supabase:\/\/([a-z0-9_-]+)\/(.+)$/i);
-  if (protoMatch) {
-    const bucket = normalizeSupabaseBucket(protoMatch[1]);
-    if (!bucket) return null;
-    return { bucket, objectPath: decodeURIComponent(protoMatch[2]).replace(/^\/+/, '') };
-  }
-  const publicMatch = rawUrl.match(/\/storage\/v1\/object\/public\/([a-z0-9_-]+)\/([^?]+)/i);
-  if (publicMatch) {
-    const bucket = normalizeSupabaseBucket(publicMatch[1]);
-    if (!bucket) return null;
-    return { bucket, objectPath: decodeURIComponent(publicMatch[2]).replace(/^\/+/, '') };
-  }
-  return null;
-}
-
-export function normalizeSupabaseBucket(raw?: string): SupabaseBucketId | null {
-  const input = String(raw || 'application-media').trim().toLowerCase();
-  if (!input || input.includes('..') || input.includes('/') || input.includes('\\')) {
-    return null;
-  }
-  if (BUCKET_ALIASES[input]) return BUCKET_ALIASES[input];
-  const normalized = input.replace(/[^a-z0-9_-]/g, '');
-  if (BUCKET_ALIASES[normalized]) return BUCKET_ALIASES[normalized];
-  return null;
-}
-
-export function isPrivateSupabaseBucket(bucket: SupabaseBucketId): boolean {
-  return (PRIVATE_SUPABASE_BUCKETS as readonly string[]).includes(bucket);
-}
-
-export function normalizeDeclaredMimeType(raw?: string): AllowedMimeType | null {
-  const lower = String(raw || '')
-    .split(';')[0]
-    .trim()
-    .toLowerCase();
-  if (lower === 'image/jpg') return 'image/jpeg';
-  if ((ALLOWED_MIME_TYPES as readonly string[]).includes(lower)) {
-    return lower as AllowedMimeType;
-  }
-  return null;
-}
-
-/**
- * Inspects file magic bytes to verify genuine content type and block spoofed extensions,
- * HTML, SVG, JavaScript, or binary executables.
- */
-export function sniffMimeTypeFromBuffer(bytes: Buffer): AllowedMimeType | null {
-  if (!bytes || bytes.length < 4) return null;
-
-  // JPEG: FF D8 FF
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+export function sniffMimeTypeFromBytes(bytes: Buffer): string | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'image/jpeg';
   }
-
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     bytes.length >= 8 &&
     bytes[0] === 0x89 &&
@@ -236,16 +246,9 @@ export function sniffMimeTypeFromBuffer(bytes: Buffer): AllowedMimeType | null {
   ) {
     return 'image/png';
   }
-
-  // GIF: GIF87a or GIF89a
-  if (bytes.length >= 6) {
-    const gifHeader = bytes.subarray(0, 6).toString('ascii');
-    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
-      return 'image/gif';
-    }
+  if (bytes.length >= 6 && bytes.subarray(0, 6).toString('ascii').match(/^GIF8[79]a$/)) {
+    return 'image/gif';
   }
-
-  // WEBP: RIFF....WEBP
   if (
     bytes.length >= 12 &&
     bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
@@ -253,128 +256,68 @@ export function sniffMimeTypeFromBuffer(bytes: Buffer): AllowedMimeType | null {
   ) {
     return 'image/webp';
   }
-
-  // PDF: %PDF-
-  const pdfHead = bytes
-    .subarray(0, Math.min(bytes.length, 32))
-    .toString('utf8')
-    .replace(/^\uFEFF/, '')
-    .trimStart();
-  if (pdfHead.startsWith('%PDF-')) {
+  if (bytes.length >= 5 && bytes.subarray(0, 5).toString('ascii') === '%PDF-') {
     return 'application/pdf';
   }
-
   return null;
 }
 
-export function sanitizeStorageFilename(rawFilename: string, verifiedMime: AllowedMimeType): string {
-  const raw = String(rawFilename || '');
-  if (raw.includes('\0') || raw.includes('..') || raw.includes('/') || raw.includes('\\')) {
-    const baseOnly = path.basename(raw.replace(/\\/g, '/'));
-    if (!baseOnly || baseOnly === '.' || baseOnly === '..') {
-      throw new StorageValidationError('INVALID_FILENAME', 'Filename contains invalid path characters.');
-    }
-  }
-
-  const base = path.basename(raw.replace(/\\/g, '/'));
-  let safe = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
-  if (!safe) {
-    safe = `upload${MIME_TO_EXT[verifiedMime]}`;
-  }
-
-  const expectedExt = MIME_TO_EXT[verifiedMime];
-  const currentExt = path.extname(safe).toLowerCase();
-  if (!currentExt || currentExt === '.') {
-    safe = `${safe}${expectedExt}`;
-  } else if (
-    (verifiedMime === 'image/jpeg' && currentExt !== '.jpg' && currentExt !== '.jpeg') ||
-    (verifiedMime !== 'image/jpeg' && currentExt !== expectedExt)
-  ) {
-    const stem = safe.slice(0, safe.length - currentExt.length) || 'upload';
-    safe = `${stem}${expectedExt}`;
-  }
-
-  if (safe.length > 120) {
-    const ext = path.extname(safe);
-    safe = `${safe.slice(0, 120 - ext.length)}${ext}`;
-  }
-
-  return safe;
-}
-
-export class StorageValidationError extends Error {
-  code: string;
-  httpStatus: number;
-  constructor(code: string, message: string, httpStatus = 400) {
-    super(message);
-    this.code = code;
-    this.httpStatus = httpStatus;
-  }
-}
-
-export function decodeBase64UploadPayload(base64Data: string): { buffer: Buffer; embeddedMime?: string } {
-  const trimmed = String(base64Data || '').trim();
-  if (!trimmed) {
-    throw new StorageValidationError('EMPTY_FILE', 'File content is empty.');
-  }
-  const dataUriMatch = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
-  if (dataUriMatch) {
+export function decodeBase64UploadPayload(rawInput: string): {
+  buffer: Buffer;
+  embeddedMime: string | null;
+} {
+  const trimmed = String(rawInput || '').trim();
+  const dataUrlMatch = trimmed.match(/^data:([^;]+);base64,(.+)$/i);
+  if (dataUrlMatch) {
     return {
-      embeddedMime: dataUriMatch[1].trim().toLowerCase(),
-      buffer: Buffer.from(dataUriMatch[2], 'base64'),
+      embeddedMime: dataUrlMatch[1].trim().toLowerCase(),
+      buffer: Buffer.from(dataUrlMatch[2], 'base64'),
     };
   }
   return {
+    embeddedMime: null,
     buffer: Buffer.from(trimmed, 'base64'),
   };
 }
 
-export function resolveDefaultStorageDbPath(): string {
-  if (process.env.EABAY_DB_PATH && process.env.EABAY_DB_PATH.trim()) {
-    return process.env.EABAY_DB_PATH.trim();
-  }
-  return path.join(process.cwd(), 'data', 'eabay.sqlite');
-}
+export class StorageValidationError extends Error {
+  public readonly code: string;
+  public readonly httpStatus: number;
 
-export interface SupabaseStorageProbeStatus {
-  provider: 'Supabase Storage';
-  connected: boolean;
-  supabaseUrl: string;
-  authMode: 'service_role' | 'firebase_third_party_jwt';
-  bucketsReady: SupabaseBucketId[];
-  missingBuckets: SupabaseBucketId[];
-  error?: string | null;
-  sqlSetupRequired: boolean;
-  checkedAt: number;
+  constructor(code: string, message: string, httpStatus = 400) {
+    super(message);
+    this.name = 'StorageValidationError';
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
 }
 
 export interface StoredFileMetadata {
   fileId: string;
   ownerUid: string;
   ownerEmail?: string;
-  bucket: SupabaseBucketId;
+  provider: StorageProviderKind;
+  bucket: StorageBucketId;
+  r2Bucket?: string;
   objectPath: string;
-  entityId?: string;
-  entityType?: string;
   originalFilename: string;
-  mimeType: AllowedMimeType;
+  mimeType: string;
   sizeBytes: number;
   sha256: string;
-  publicUrl?: string;
   isPrivate: boolean;
-  status: 'ACTIVE' | 'REPLACED' | 'DELETED';
+  publicUrl?: string;
+  entityId?: string;
+  entityType?: string;
   createdAt: number;
-  deletedAt?: number;
+  deletedAt?: number | null;
 }
 
-export interface UploadStorageFileInput {
+export interface UploadFileInput {
   ownerUid: string;
   ownerEmail?: string;
-  firebaseIdToken?: string;
   filename: string;
   mimeType?: string;
   bucket?: string;
-  folder?: string;
   entityId?: string;
   entityType?: string;
   replacePreviousFileId?: string;
@@ -383,20 +326,16 @@ export interface UploadStorageFileInput {
   bytes: Buffer;
 }
 
-export interface UploadStorageFileResult {
+export interface UploadFileResult {
   success: true;
+  provider: StorageProviderKind;
   fileId: string;
-  provider: 'SUPABASE';
-  bucket: SupabaseBucketId;
+  bucket: StorageBucketId;
   objectPath: string;
-  storageReference: string;
   url: string;
   publicUrl?: string;
-  signedUrl?: string;
-  signedUrlExpiresAt?: number;
   downloadUrl: string;
-  filename: string;
-  mimeType: AllowedMimeType;
+  mimeType: string;
   sizeBytes: number;
   sha256: string;
   isPrivate: boolean;
@@ -404,982 +343,1026 @@ export interface UploadStorageFileResult {
   uploadedAt: number;
 }
 
-export interface StorageServiceOptions {
-  dbPath?: string;
-  supabaseUrl?: string;
-  supabasePublishableKey?: string;
-  supabaseServiceRoleKey?: string;
-  userQuotaMb?: number;
-  fetchImpl?: typeof fetch;
-  clientFactory?: (authToken?: string) => SupabaseClient;
+export interface PresignUploadInput {
+  ownerUid: string;
+  ownerEmail?: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  bucket?: string;
+  entityId?: string;
+  entityType?: string;
+  expiresInSeconds?: number;
 }
 
-export class SupabaseStorageService {
-  private readonly db: DatabaseSync;
-  private readonly supabaseUrl: string;
-  private readonly publishableKey: string;
-  private readonly serviceRoleKey: string;
+export interface PresignUploadResult {
+  ok: true;
+  provider: 'CLOUDFLARE_R2';
+  fileId: string;
+  bucket: StorageBucketId;
+  r2Bucket: string;
+  r2Key: string;
+  uploadUrl: string;
+  expiresAt: number;
+  mimeType: string;
+  isPrivate: boolean;
+  publicUrl?: string;
+}
+
+export interface StorageRequester {
+  uid: string;
+  isAdmin?: boolean;
+}
+
+export interface SignedUrlResult {
+  ok: true;
+  signedUrl: string;
+  expiresAt: number;
+  bucket: StorageBucketId;
+  objectPath: string;
+}
+
+export interface StorageFailureResult {
+  ok: false;
+  httpStatus: number;
+  code: string;
+  error: string;
+}
+
+export interface StorageServiceOptions {
+  storageDir?: string;
+  dbPath?: string;
+  userQuotaMb?: number;
+  r2Client?: CloudflareR2Client;
+}
+
+function parseQuotaMb(raw: unknown, fallback: number): number {
+  const cleaned = String(raw ?? '').trim();
+  const num = Number(cleaned);
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+export function extractLocalFileLocation(rawUrlOrRef?: string): {
+  bucket?: StorageBucketId;
+  objectPath?: string;
+  fileId?: string;
+} | null {
+  const raw = String(rawUrlOrRef || '').trim();
+  if (!raw) return null;
+
+  const publicMatch = raw.match(/\/api\/local-files\/([a-z0-9-]+)\/(.+?)(?:\?.*)?$/i);
+  if (publicMatch) {
+    const bucket = resolveStorageBucket(publicMatch[1]);
+    return {
+      bucket,
+      objectPath: decodeURIComponent(publicMatch[2]),
+    };
+  }
+
+  const fileMatch = raw.match(/\/api\/(?:storage\/files|local-files-private)\/([^/?#]+)/i);
+  if (fileMatch) {
+    return {
+      fileId: decodeURIComponent(fileMatch[1]),
+    };
+  }
+
+  return null;
+}
+
+export class StorageService {
+  private readonly storageDir: string;
+  private readonly dbPath: string;
   private readonly userQuotaBytes: number;
-  private readonly fetchImpl: typeof fetch;
-  private readonly clientFactory?: (authToken?: string) => SupabaseClient;
-  private cachedProbe: SupabaseStorageProbeStatus | null = null;
+  private readonly db: DatabaseSync;
+  public readonly r2: CloudflareR2Client;
 
   constructor(options: StorageServiceOptions = {}) {
-    const dbPath = options.dbPath || resolveDefaultStorageDbPath();
-    if (dbPath !== ':memory:') {
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.storageDir = path.resolve(options.storageDir || resolveDefaultStorageDir());
+    this.dbPath = options.dbPath || resolveDefaultDbPath();
+    const quotaMb = parseQuotaMb(options.userQuotaMb ?? process.env.STORAGE_QUOTA_MB ?? process.env.LOCAL_STORAGE_QUOTA_MB, 250);
+    this.userQuotaBytes = quotaMb * 1024 * 1024;
+    this.r2 = options.r2Client || createCloudflareR2Client();
+
+    if (this.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db = new DatabaseSync(this.dbPath);
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    // Keep existing local_storage_files table name so all existing file metadata is preserved
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS storage_objects_index (
+      CREATE TABLE IF NOT EXISTS local_storage_files (
         file_id TEXT PRIMARY KEY,
         owner_uid TEXT NOT NULL,
         owner_email TEXT,
         bucket TEXT NOT NULL,
         object_path TEXT NOT NULL,
-        entity_id TEXT,
-        entity_type TEXT,
         original_filename TEXT NOT NULL,
         mime_type TEXT NOT NULL,
         size_bytes INTEGER NOT NULL,
         sha256 TEXT NOT NULL,
+        is_private INTEGER NOT NULL,
         public_url TEXT,
-        is_private INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'ACTIVE',
+        entity_id TEXT,
+        entity_type TEXT,
         created_at INTEGER NOT NULL,
         deleted_at INTEGER
       );
-      CREATE INDEX IF NOT EXISTS idx_supa_owner_status ON storage_objects_index(owner_uid, status);
-      CREATE INDEX IF NOT EXISTS idx_supa_dedup ON storage_objects_index(owner_uid, bucket, sha256, status);
+      CREATE INDEX IF NOT EXISTS idx_local_files_owner ON local_storage_files(owner_uid, deleted_at);
+      CREATE INDEX IF NOT EXISTS idx_local_files_bucket_path ON local_storage_files(bucket, object_path);
+      CREATE INDEX IF NOT EXISTS idx_local_files_sha ON local_storage_files(owner_uid, bucket, sha256, deleted_at);
     `);
 
-    this.supabaseUrl = normalizeSupabaseBaseUrl(
-      options.supabaseUrl || process.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL
+    // Add R2 provider tracking columns safely (idempotent migration)
+    const cols = this.db.prepare(`PRAGMA table_info(local_storage_files)`).all() as Array<{ name: string }>;
+    const existingNames = new Set(cols.map((c) => c.name));
+    if (!existingNames.has('provider')) {
+      this.db.exec(`ALTER TABLE local_storage_files ADD COLUMN provider TEXT DEFAULT 'LOCAL_DEV_FALLBACK'`);
+    }
+    if (!existingNames.has('r2_bucket')) {
+      this.db.exec(`ALTER TABLE local_storage_files ADD COLUMN r2_bucket TEXT`);
+    }
+    if (!existingNames.has('upload_status')) {
+      this.db.exec(`ALTER TABLE local_storage_files ADD COLUMN upload_status TEXT DEFAULT 'ACTIVE'`);
+    }
+  }
+
+  public getStorageDir(): string {
+    return this.storageDir;
+  }
+
+  public getActiveMode(): 'r2' | 'local-dev' | 'unconfigured' {
+    if (this.r2.isConfigured()) return 'r2';
+    if (isLocalDevFallbackAllowed()) return 'local-dev';
+    return 'unconfigured';
+  }
+
+  private assertWritableProvider(): StorageProviderKind {
+    if (this.r2.isConfigured()) return 'CLOUDFLARE_R2';
+    if (isLocalDevFallbackAllowed()) return 'LOCAL_DEV_FALLBACK';
+    const status = this.r2.getStatus();
+    throw new StorageValidationError(
+      'R2_NOT_CONFIGURED',
+      `Cloudflare R2 storage is not configured on the server. Missing environment variables: ${status.missingEnvVars.join(', ')}.`,
+      503
     );
-    this.publishableKey = String(
-      options.supabasePublishableKey ||
-        process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-        DEFAULT_SUPABASE_PUBLISHABLE_KEY
-    ).trim();
-    this.serviceRoleKey = String(
-      options.supabaseServiceRoleKey ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? ''
-    ).trim();
-
-    const quotaMb = parseQuotaMb(options.userQuotaMb ?? process.env.SUPABASE_USER_QUOTA_MB, 100);
-    this.userQuotaBytes = quotaMb * 1024 * 1024;
-    this.fetchImpl = options.fetchImpl || fetch;
-    this.clientFactory = options.clientFactory;
   }
 
-  public getSupabaseUrl(): string {
-    return this.supabaseUrl;
+  private ensureLocalBucketDir(bucket: StorageBucketId): void {
+    fs.mkdirSync(path.join(this.storageDir, bucket), { recursive: true });
   }
 
-  public getUserQuotaMb(): number {
-    return Math.round(this.userQuotaBytes / (1024 * 1024));
+  private resolveSafeDiskPath(bucket: StorageBucketId, objectPath: string): string {
+    const normalizedRel = path.posix.normalize(String(objectPath || '').replace(/\\/g, '/'));
+    if (
+      !normalizedRel ||
+      normalizedRel.startsWith('/') ||
+      normalizedRel.startsWith('../') ||
+      normalizedRel.includes('/../') ||
+      normalizedRel.includes('\0')
+    ) {
+      throw new StorageValidationError('INVALID_PATH', 'Invalid file path.', 400);
+    }
+
+    const bucketRoot = path.resolve(this.storageDir, bucket);
+    const fullPath = path.resolve(bucketRoot, normalizedRel);
+    if (!fullPath.startsWith(bucketRoot + path.sep)) {
+      throw new StorageValidationError('INVALID_PATH', 'Path escapes storage directory.', 400);
+    }
+    return fullPath;
   }
 
-  public hasServiceRoleKey(): boolean {
-    return Boolean(this.serviceRoleKey);
+  public buildSignedToken(fileId: string, expiresAtSec: number): string {
+    const payload = `${fileId}:${expiresAtSec}`;
+    return crypto.createHmac('sha256', getSigningSecret()).update(payload).digest('hex');
   }
 
-  private getClient(firebaseIdToken?: string, options?: { forceFirebaseJwt?: boolean }): SupabaseClient {
-    if (this.clientFactory) {
-      return this.clientFactory(options?.forceFirebaseJwt ? firebaseIdToken : this.serviceRoleKey || firebaseIdToken);
-    }
-
-    if (this.serviceRoleKey && !options?.forceFirebaseJwt) {
-      return createClient(this.supabaseUrl, this.serviceRoleKey, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
-        },
-        global: { fetch: this.fetchImpl },
-      });
-    }
-
-    return createClient(this.supabaseUrl, this.publishableKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-      },
-      global: { fetch: this.fetchImpl },
-      ...(firebaseIdToken
-        ? {
-            accessToken: async () => firebaseIdToken,
-          }
-        : {}),
-    });
+  public verifySignedToken(fileId: string, expiresAtSec: number, signature: string): boolean {
+    if (!fileId || !Number.isFinite(expiresAtSec) || !signature) return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (expiresAtSec < nowSec) return false;
+    const expected = this.buildSignedToken(fileId, expiresAtSec);
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(String(signature), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
   }
 
-  public async ensureBucketsWithServiceRole(): Promise<{ created: SupabaseBucketId[]; alreadyReady: SupabaseBucketId[]; failed: Array<{ bucket: SupabaseBucketId; error: string }> }> {
-    const result = {
-      created: [] as SupabaseBucketId[],
-      alreadyReady: [] as SupabaseBucketId[],
-      failed: [] as Array<{ bucket: SupabaseBucketId; error: string }>,
-    };
-    if (!this.serviceRoleKey) return result;
-
-    const adminClient = this.getClient();
-    const { data: listedBuckets } = await adminClient.storage.listBuckets().catch(() => ({ data: null }));
-    const existing = new Set((listedBuckets || []).map((b) => b.id));
-
-    for (const bucket of ALL_SUPABASE_BUCKETS) {
-      if (existing.has(bucket)) {
-        result.alreadyReady.push(bucket);
-        continue;
-      }
-      const rule = SUPABASE_BUCKET_RULES[bucket];
-      const { error } = await adminClient.storage.createBucket(bucket, {
-        public: rule.public,
-        fileSizeLimit: rule.maxSizeMb * 1024 * 1024,
-        allowedMimeTypes: [...rule.allowedMimes],
-      });
-      if (error) {
-        if (error.message?.toLowerCase().includes('already exists')) {
-          result.alreadyReady.push(bucket);
-        } else {
-          result.failed.push({ bucket, error: error.message || 'Unable to create bucket' });
-        }
-      } else {
-        result.created.push(bucket);
-      }
-    }
-    this.cachedProbe = null;
-    return result;
-  }
-
-  public async verifyFirebaseJwtIntegration(
-    firebaseIdToken: string,
-    ownerUid: string,
-    bucket: SupabaseBucketId = 'profile-images'
-  ): Promise<{
-    supabaseUrl: string;
-    firebaseProjectId: string;
-    thirdPartyJwtAccepted: boolean;
-    rlsWriteReady: boolean;
-    errorCode?: string;
-    error?: string;
-  }> {
-    const activeProjectId = loadFirebaseProjectId() || 'gen-lang-client-0422452231';
-    const jwtClient = this.getClient(firebaseIdToken, { forceFirebaseJwt: true });
-    // Minimal 1x1 PNG probe under caller's own UID prefix; immediately deleted if accepted.
-    const probePng = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-    ]);
-    const safeUid = ownerUid.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const probePath = `${safeUid}/__jwt_probe_${Date.now()}.png`;
-    const { error } = await jwtClient.storage
-      .from(bucket)
-      .upload(probePath, new Uint8Array(probePng), { contentType: 'image/png', upsert: true });
-
-    if (!error) {
-      await jwtClient.storage.from(bucket).remove([probePath]).catch(() => {});
-      return {
-        supabaseUrl: this.supabaseUrl,
-        firebaseProjectId: activeProjectId,
-        thirdPartyJwtAccepted: true,
-        rlsWriteReady: true,
-      };
-    }
-
-    const msg = error.message || 'Supabase rejected Firebase ID token.';
-    const lower = msg.toLowerCase();
-    if (lower.includes('alg') || lower.includes('algorithm') || lower.includes('jwk') || lower.includes('invalid jwt')) {
-      return {
-        supabaseUrl: this.supabaseUrl,
-        firebaseProjectId: activeProjectId,
-        thirdPartyJwtAccepted: false,
-        rlsWriteReady: false,
-        errorCode: 'SUPABASE_THIRD_PARTY_AUTH_DISABLED',
-        error: `Supabase rejected the RS256 Firebase ID token (${msg}). Enable Firebase Third-Party Auth for project '${activeProjectId}' in Supabase Dashboard -> Authentication -> Third-Party Auth.`,
-      };
-    }
-    if (lower.includes('bucket') && lower.includes('not found')) {
-      return {
-        supabaseUrl: this.supabaseUrl,
-        firebaseProjectId: activeProjectId,
-        thirdPartyJwtAccepted: true,
-        rlsWriteReady: false,
-        errorCode: 'SUPABASE_BUCKET_NOT_FOUND',
-        error: `Bucket '${bucket}' does not exist in ${this.supabaseUrl}. Run supabase/storage_setup.sql in Supabase SQL Editor.`,
-      };
-    }
+  public createLocalPrivateSignedUrl(fileId: string, expiresInSeconds = 300): { signedUrl: string; expiresAt: number } {
+    const clampedSec = Math.min(Math.max(Number(expiresInSeconds) || 300, 30), 3600);
+    const expiresAtSec = Math.floor(Date.now() / 1000) + clampedSec;
+    const sig = this.buildSignedToken(fileId, expiresAtSec);
     return {
-      supabaseUrl: this.supabaseUrl,
-      firebaseProjectId: activeProjectId,
-      thirdPartyJwtAccepted: true,
-      rlsWriteReady: false,
-      errorCode: 'SUPABASE_RLS_DENIED',
-      error: `Firebase JWT reached Supabase, but storage.objects RLS blocked write (${msg}). Run updated supabase/storage_setup.sql in Supabase SQL Editor.`,
+      signedUrl: `/api/local-files-private/${encodeURIComponent(fileId)}?exp=${expiresAtSec}&sig=${sig}`,
+      expiresAt: expiresAtSec * 1000,
     };
   }
 
-  public async probeSupabaseStorageStatus(forceRefresh = false): Promise<SupabaseStorageProbeStatus> {
-    const now = Date.now();
-    if (!forceRefresh && this.cachedProbe && now - this.cachedProbe.checkedAt < 30_000) {
-      return this.cachedProbe;
-    }
+  private rowToMetadata(row: Record<string, any>): StoredFileMetadata {
+    const rawProvider = String(row.provider || 'LOCAL_DEV_FALLBACK');
+    const provider: StorageProviderKind = rawProvider === 'CLOUDFLARE_R2' ? 'CLOUDFLARE_R2' : 'LOCAL_DEV_FALLBACK';
+    return {
+      fileId: String(row.file_id),
+      ownerUid: String(row.owner_uid),
+      ownerEmail: row.owner_email ? String(row.owner_email) : undefined,
+      provider,
+      bucket: resolveStorageBucket(row.bucket),
+      r2Bucket: row.r2_bucket ? String(row.r2_bucket) : undefined,
+      objectPath: String(row.object_path),
+      originalFilename: String(row.original_filename),
+      mimeType: String(row.mime_type),
+      sizeBytes: Number(row.size_bytes),
+      sha256: String(row.sha256),
+      isPrivate: Boolean(row.is_private),
+      publicUrl: row.public_url ? String(row.public_url) : undefined,
+      entityId: row.entity_id ? String(row.entity_id) : undefined,
+      entityType: row.entity_type ? String(row.entity_type) : undefined,
+      createdAt: Number(row.created_at),
+      deletedAt: row.deleted_at != null ? Number(row.deleted_at) : null,
+    };
+  }
 
-    const client = this.getClient();
-    try {
-      const { data: listedBuckets, error: listErr } = await client.storage.listBuckets();
+  public getPublicConfig() {
+    const r2Status = this.r2.getStatus();
+    const activeMode = this.getActiveMode();
+    const ready = activeMode === 'r2' || activeMode === 'local-dev';
 
-      if (listErr) {
-        this.cachedProbe = {
-          provider: 'Supabase Storage',
-          connected: false,
-          supabaseUrl: this.supabaseUrl,
-          authMode: this.serviceRoleKey ? 'service_role' : 'firebase_third_party_jwt',
-          bucketsReady: [],
-          missingBuckets: [...ALL_SUPABASE_BUCKETS],
-          error: listErr.message,
-          sqlSetupRequired: true,
-          checkedAt: now,
+    return {
+      provider: activeMode === 'r2' ? 'Cloudflare R2' : activeMode === 'local-dev' ? 'Local Dev Fallback (R2 unset)' : 'Cloudflare R2 (Not Configured)',
+      activeStorageMode: activeMode,
+      r2Configured: r2Status.configured,
+      connected: ready,
+      missingEnvVars: r2Status.missingEnvVars,
+      r2PublicBucket: r2Status.publicBucketName,
+      r2PrivateBucket: r2Status.privateBucketName,
+      r2EffectivePrivateBucket: r2Status.effectivePrivateBucket,
+      r2PrivateBucketFallbackActive: r2Status.privateBucketFallbackActive,
+      r2Region: r2Status.region,
+      r2ConfigWarning: r2Status.configWarning,
+      r2ConfigError: r2Status.configError,
+      r2PublicUrlConfigured: r2Status.publicUrlConfigured,
+      r2EndpointHost: r2Status.endpointHost,
+      storageDirConfigured: activeMode === 'local-dev',
+      buckets: ALL_STORAGE_BUCKETS.map((id) => {
+        const rule = STORAGE_BUCKET_RULES[id];
+        return {
+          id,
+          public: !rule.isPrivate,
+          maxSizeMb: rule.maxSizeMb,
+          allowedMimes: rule.allowedMimes,
+          ready,
         };
-        return this.cachedProbe;
-      }
-
-      const foundIds = new Set((listedBuckets || []).map((b) => b.id));
-      // For publishable keys, private buckets aren't returned in listBuckets(); probe read-check on public buckets.
-      const bucketsReady: SupabaseBucketId[] = [];
-      const missingBuckets: SupabaseBucketId[] = [];
-
-      for (const bucket of ALL_SUPABASE_BUCKETS) {
-        if (foundIds.has(bucket)) {
-          bucketsReady.push(bucket);
-        } else if (!this.serviceRoleKey && !isPrivateSupabaseBucket(bucket)) {
-          const probeRes = await this.fetchImpl(
-            `${this.supabaseUrl}/storage/v1/object/public/${encodeURIComponent(bucket)}/__eabay_probe__.txt`,
-            { headers: { apikey: this.publishableKey } }
-          );
-          const probeText = await probeRes.text().catch(() => '');
-          const bucketMissing =
-            probeText.includes('NoSuchBucket') || probeText.toLowerCase().includes('bucket not found');
-          if (!bucketMissing && (probeRes.status === 200 || probeText.toLowerCase().includes('not_found') || probeText.toLowerCase().includes('object not found'))) {
-            bucketsReady.push(bucket);
-          } else {
-            missingBuckets.push(bucket);
-          }
-        } else {
-          missingBuckets.push(bucket);
-        }
-      }
-
-      const allReady = missingBuckets.length === 0;
-      const somePublicReady = bucketsReady.length > 0;
-      const errorMsg = allReady
-        ? null
-        : !somePublicReady
-          ? 'Supabase buckets have not been provisioned yet. Run supabase/storage_setup.sql in the Supabase SQL Editor and enable Firebase Third-Party Auth.'
-          : !this.serviceRoleKey
-            ? `Public buckets detected; private buckets (${missingBuckets.join(', ')}) cannot be enumerated with the publishable key until verified with an authenticated user.`
-            : `Missing Supabase buckets: ${missingBuckets.join(', ')}. Run supabase/storage_setup.sql.`;
-
-      this.cachedProbe = {
-        provider: 'Supabase Storage',
-        connected: true,
-        supabaseUrl: this.supabaseUrl,
-        authMode: this.serviceRoleKey ? 'service_role' : 'firebase_third_party_jwt',
-        bucketsReady,
-        missingBuckets,
-        error: errorMsg,
-        sqlSetupRequired: bucketsReady.length === 0 || (this.hasServiceRoleKey() && !allReady),
-        checkedAt: now,
-      };
-      return this.cachedProbe;
-    } catch (err: any) {
-      this.cachedProbe = {
-        provider: 'Supabase Storage',
-        connected: false,
-        supabaseUrl: this.supabaseUrl,
-        authMode: this.serviceRoleKey ? 'service_role' : 'firebase_third_party_jwt',
-        bucketsReady: [],
-        missingBuckets: [...ALL_SUPABASE_BUCKETS],
-        error: err?.message || 'Unable to connect to Supabase Storage.',
-        sqlSetupRequired: true,
-        checkedAt: now,
-      };
-      return this.cachedProbe;
-    }
-  }
-
-  public async getPublicConfig(forceRefreshProbe = false) {
-    let probe = await this.probeSupabaseStorageStatus(forceRefreshProbe);
-    if (this.serviceRoleKey && probe.connected && probe.missingBuckets.length > 0) {
-      const ensured = await this.ensureBucketsWithServiceRole();
-      if (ensured.created.length > 0) {
-        probe = await this.probeSupabaseStorageStatus(true);
-      }
-    }
-    return {
-      provider: 'Supabase Storage',
-      activeStorageMode: 'supabase' as const,
-      connected: probe.connected,
-      supabaseUrl: this.supabaseUrl,
-      firebaseProjectId: loadFirebaseProjectId() || 'gen-lang-client-0422452231',
-      authMode: probe.authMode,
-      buckets: ALL_SUPABASE_BUCKETS.map((id) => ({
-        id,
-        public: !isPrivateSupabaseBucket(id),
-        maxSizeMb: SUPABASE_BUCKET_RULES[id].maxSizeMb,
-        allowedMimes: [...SUPABASE_BUCKET_RULES[id].allowedMimes],
-        ready: probe.bucketsReady.includes(id),
-      })),
-      bucketsReady: probe.bucketsReady,
-      missingBuckets: probe.missingBuckets,
-      sqlSetupRequired: probe.sqlSetupRequired,
-      blocker: probe.error || null,
-      userQuotaMb: this.getUserQuotaMb(),
-      supportedMimeTypes: [...ALLOWED_MIME_TYPES],
+      }),
+      bucketsReady: ready ? [...ALL_STORAGE_BUCKETS] : [],
+      missingBuckets: ready ? [] : [...ALL_STORAGE_BUCKETS],
+      blocker: r2Status.configError
+        ? r2Status.configError
+        : r2Status.configured
+          ? null
+          : `Add server-side Cloudflare R2 variables: ${r2Status.missingEnvVars.join(', ')}`,
+      userQuotaMb: Math.round(this.userQuotaBytes / (1024 * 1024)),
+      supportedMimeTypes: DOC_MIMES,
     };
   }
 
-  public getUserUsage(ownerUid: string): { usedBytes: number; fileCount: number; quotaBytes: number } {
+  public getUserUsage(ownerUid: string): {
+    usedBytes: number;
+    quotaBytes: number;
+    fileCount: number;
+    percentUsed: number;
+  } {
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes, COUNT(*) AS file_count
-         FROM storage_objects_index
-         WHERE owner_uid = ? AND status = 'ACTIVE' AND deleted_at IS NULL`
+         FROM local_storage_files
+         WHERE owner_uid = ? AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'`
       )
-      .get(ownerUid) as { used_bytes?: number; file_count?: number } | undefined;
-
+      .get(ownerUid) as { used_bytes: number; file_count: number };
+    const usedBytes = Number(row?.used_bytes || 0);
+    const fileCount = Number(row?.file_count || 0);
     return {
-      usedBytes: Number(row?.used_bytes || 0),
-      fileCount: Number(row?.file_count || 0),
+      usedBytes,
       quotaBytes: this.userQuotaBytes,
+      fileCount,
+      percentUsed: Math.min(100, Math.round((usedBytes / this.userQuotaBytes) * 1000) / 10),
     };
   }
 
-  private findDuplicateForOwner(
-    ownerUid: string,
-    bucket: SupabaseBucketId,
-    sha256: string
-  ): StoredFileMetadata | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM storage_objects_index
-         WHERE owner_uid = ? AND bucket = ? AND sha256 = ? AND status = 'ACTIVE' AND deleted_at IS NULL
-         ORDER BY created_at DESC LIMIT 1`
-      )
-      .get(ownerUid, bucket, sha256) as Record<string, any> | undefined;
-    return row ? this.rowToMetadata(row) : null;
-  }
-
-  public async uploadFile(input: UploadStorageFileInput): Promise<UploadStorageFileResult> {
-    if (!input.ownerUid || typeof input.ownerUid !== 'string') {
-      throw new StorageValidationError('AUTH_REQUIRED', 'Authenticated user ID is required to upload files.', 401);
+  /**
+   * Generates a short-lived presigned PUT URL for direct browser → Cloudflare R2 upload.
+   */
+  public async createPresignedUpload(input: PresignUploadInput): Promise<PresignUploadResult | StorageFailureResult> {
+    if (!input.ownerUid) {
+      return { ok: false, httpStatus: 401, code: 'AUTH_REQUIRED', error: 'Please sign in before uploading files.' };
+    }
+    if (!this.r2.isConfigured()) {
+      const missing = this.r2.getStatus().missingEnvVars.join(', ');
+      return {
+        ok: false,
+        httpStatus: 503,
+        code: 'R2_NOT_CONFIGURED',
+        error: `Cloudflare R2 direct presigned uploads require: ${missing}.`,
+      };
     }
 
-    if (!input.bytes || input.bytes.length === 0) {
-      throw new StorageValidationError('EMPTY_FILE', 'Uploaded file contains 0 bytes.');
+    const bucket = resolveStorageBucket(input.bucket);
+    const rule = STORAGE_BUCKET_RULES[bucket];
+    const mimeType = String(input.mimeType || '').trim().toLowerCase();
+    const sizeBytes = Number(input.sizeBytes);
+
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+      return { ok: false, httpStatus: 400, code: 'EMPTY_FILE', error: 'Valid positive file size is required.' };
+    }
+    if (sizeBytes > rule.maxSizeBytes) {
+      return {
+        ok: false,
+        httpStatus: 413,
+        code: 'FILE_TOO_LARGE',
+        error: `File exceeds the ${rule.maxSizeMb} MB limit for this folder.`,
+      };
+    }
+    if (!rule.allowedMimes.includes(mimeType)) {
+      const label = rule.allowedMimes.includes('application/pdf') ? 'JPG, PNG, WEBP, GIF, or PDF' : 'JPG, PNG, WEBP, or GIF';
+      return {
+        ok: false,
+        httpStatus: 415,
+        code: 'UNSUPPORTED_FILE_TYPE',
+        error: `Unsupported file format. Please upload ${label}.`,
+      };
     }
 
-    const bucket = normalizeSupabaseBucket(input.bucket || input.folder);
-    if (!bucket) {
-      throw new StorageValidationError(
-        'INVALID_BUCKET',
-        `Unsupported Supabase storage bucket '${input.bucket || input.folder}'.`
-      );
-    }
-
-    const rule = SUPABASE_BUCKET_RULES[bucket];
-    const maxBytes = rule.maxSizeMb * 1024 * 1024;
-    if (input.bytes.length > maxBytes) {
-      throw new StorageValidationError(
-        'FILE_TOO_LARGE',
-        `File exceeds maximum ${rule.maxSizeMb} MB limit for bucket '${bucket}'.`,
-        413
-      );
-    }
-
-    const detectedMime = sniffMimeTypeFromBuffer(input.bytes);
-    if (!detectedMime) {
-      throw new StorageValidationError(
-        'UNSUPPORTED_FILE_CONTENT',
-        'File signature did not match an allowed JPEG, PNG, WEBP, GIF, or PDF format.'
-      );
-    }
-
-    if (input.mimeType) {
-      const normalizedDeclared = normalizeDeclaredMimeType(input.mimeType);
-      if (!normalizedDeclared) {
-        throw new StorageValidationError(
-          'UNSUPPORTED_MIME_TYPE',
-          `Unsupported MIME type '${input.mimeType}'. Allowed: JPEG, PNG, WEBP, GIF, PDF.`
-        );
-      }
-      if (normalizedDeclared !== detectedMime) {
-        throw new StorageValidationError(
-          'MIME_MISMATCH',
-          `Declared file type (${normalizedDeclared}) does not match actual file signature (${detectedMime}).`
-        );
-      }
-    }
-
-    if (!rule.allowedMimes.includes(detectedMime)) {
-      throw new StorageValidationError(
-        'UNSUPPORTED_BUCKET_MIME',
-        `Bucket '${bucket}' does not accept '${detectedMime}' files.`
-      );
-    }
-
-    const sha256 = crypto.createHash('sha256').update(input.bytes).digest('hex');
-    const isPrivate = !rule.public;
-    const client = this.getClient(input.firebaseIdToken);
-
-    // Free-plan optimization: deduplicate identical active files for the same user + bucket
-    if (input.deduplicate !== false) {
-      const duplicate = this.findDuplicateForOwner(input.ownerUid, bucket, sha256);
-      if (duplicate) {
-        const signed = isPrivate
-          ? await client.storage.from(bucket).createSignedUrl(duplicate.objectPath, 300)
-          : null;
-        const apiUrl = `/api/storage/files/${encodeURIComponent(duplicate.fileId)}`;
-        const resolvedUrl = isPrivate
-          ? apiUrl
-          : duplicate.publicUrl || client.storage.from(bucket).getPublicUrl(duplicate.objectPath).data.publicUrl;
-
-        return {
-          success: true,
-          fileId: duplicate.fileId,
-          provider: 'SUPABASE',
-          bucket,
-          objectPath: duplicate.objectPath,
-          storageReference: `supabase://${bucket}/${duplicate.objectPath}`,
-          url: resolvedUrl,
-          publicUrl: isPrivate ? undefined : resolvedUrl,
-          signedUrl: signed?.data?.signedUrl || undefined,
-          signedUrlExpiresAt: signed?.data?.signedUrl ? Date.now() + 300_000 : undefined,
-          downloadUrl: `${apiUrl}?download=1`,
-          filename: duplicate.originalFilename,
-          mimeType: duplicate.mimeType,
-          sizeBytes: duplicate.sizeBytes,
-          sha256: duplicate.sha256,
-          isPrivate,
-          deduplicated: true,
-          uploadedAt: duplicate.createdAt,
-        };
-      }
-    }
-
-    // Free-plan optimization: enforce per-user quota
     const usage = this.getUserUsage(input.ownerUid);
-    if (usage.usedBytes + input.bytes.length > this.userQuotaBytes) {
-      throw new StorageValidationError(
-        'QUOTA_EXCEEDED',
-        `Storage quota exceeded (${this.getUserQuotaMb()} MB limit per user on free plan). Delete unused files before uploading.`,
-        413
-      );
+    if (usage.usedBytes + sizeBytes > this.userQuotaBytes) {
+      return {
+        ok: false,
+        httpStatus: 413,
+        code: 'QUOTA_EXCEEDED',
+        error: 'Storage limit reached. Delete unused files to upload more.',
+      };
     }
 
-    if (!this.serviceRoleKey && !input.firebaseIdToken) {
-      throw new StorageValidationError(
-        'AUTH_REQUIRED',
-        'A valid Firebase authentication token is required to upload to Supabase Storage.',
-        401
-      );
+    const fileId = `f_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+    const safeOwner = sanitizePathSegment(input.ownerUid);
+    const safeFile = sanitizeFilename(input.filename, MIME_TO_EXT[mimeType] || '.bin');
+    const relPath = `${safeOwner}/${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
+    const isPrivate = isPrivateBucket(bucket);
+    if (isPrivate) {
+      await this.r2.ensurePrivateBucketResolved();
     }
+    const { r2Bucket, r2Key } = this.r2.resolveBucketAndKey(bucket, relPath, isPrivate);
 
-    const safeFilename = sanitizeStorageFilename(input.filename, detectedMime);
-    const fileId = `sb_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-    const safeOwnerSegment = input.ownerUid.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const objectPath = `${safeOwnerSegment}/${fileId}_${safeFilename}`;
+    const { uploadUrl, expiresAt } = await this.r2.createPresignedPutUrl({
+      r2Bucket,
+      r2Key,
+      contentType: mimeType,
+      contentLength: sizeBytes,
+      expiresInSeconds: input.expiresInSeconds,
+    });
 
-    let { error: uploadError } = await client.storage
-      .from(bucket)
-      .upload(objectPath, new Uint8Array(input.bytes), {
-        contentType: detectedMime,
-        upsert: false,
-      });
-
-    // If running with a valid server service_role key on a newly created project,
-    // automatically provision the canonical buckets and retry upload once.
-    if (
-      uploadError &&
-      this.serviceRoleKey &&
-      uploadError.message?.toLowerCase().includes('bucket') &&
-      uploadError.message?.toLowerCase().includes('not found')
-    ) {
-      await this.ensureBucketsWithServiceRole();
-      const retry = await client.storage
-        .from(bucket)
-        .upload(objectPath, new Uint8Array(input.bytes), {
-          contentType: detectedMime,
-          upsert: false,
-        });
-      uploadError = retry.error;
-    }
-
-    if (uploadError) {
-      const msg = uploadError.message || 'Supabase Storage upload failed.';
-      const lower = msg.toLowerCase();
-      if (lower.includes('bucket') && lower.includes('not found')) {
-        throw new StorageValidationError(
-          'SUPABASE_BUCKET_NOT_FOUND',
-          `Supabase bucket '${bucket}' has not been created yet. Apply supabase/storage_setup.sql in the Supabase SQL Editor.`,
-          503
-        );
-      }
-      if (lower.includes('row-level security') || lower.includes('policy') || lower.includes('unauthorized') || lower.includes('jwt')) {
-        const activeProj = loadFirebaseProjectId() || 'gen-lang-client-0422452231';
-        throw new StorageValidationError(
-          'SUPABASE_RLS_DENIED',
-          `Supabase denied upload (${msg}). Ensure Firebase Third-Party Auth (projectId ${activeProj}) and supabase/storage_setup.sql RLS policies are configured.`,
-          403
-        );
-      }
-      throw new StorageValidationError('SUPABASE_UPLOAD_FAILED', msg, 502);
-    }
-
-    const now = Date.now();
     const publicUrl = isPrivate
       ? undefined
-      : client.storage.from(bucket).getPublicUrl(objectPath).data.publicUrl;
-
-    let signedUrl: string | undefined;
-    if (isPrivate) {
-      const { data: signedData } = await client.storage
-        .from(bucket)
-        .createSignedUrl(objectPath, 300);
-      signedUrl = signedData?.signedUrl || undefined;
-    }
+      : this.r2.buildPublicUrl(r2Key) || `/api/storage/files/${encodeURIComponent(fileId)}`;
 
     this.db
       .prepare(
-        `INSERT INTO storage_objects_index (
-          file_id, owner_uid, owner_email, bucket, object_path,
-          entity_id, entity_type, original_filename, mime_type,
-          size_bytes, sha256, public_url, is_private, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`
+        `INSERT INTO local_storage_files (
+          file_id, owner_uid, owner_email, provider, bucket, r2_bucket, object_path,
+          original_filename, mime_type, size_bytes, sha256,
+          is_private, public_url, entity_id, entity_type, upload_status, created_at, deleted_at
+        ) VALUES (?, ?, ?, 'CLOUDFLARE_R2', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 'PENDING', ?, NULL)`
       )
       .run(
         fileId,
         input.ownerUid,
         input.ownerEmail || null,
         bucket,
-        objectPath,
-        input.entityId ? String(input.entityId).slice(0, 128) : null,
-        input.entityType ? String(input.entityType).slice(0, 64) : null,
-        safeFilename,
-        detectedMime,
-        input.bytes.length,
-        sha256,
-        publicUrl || null,
+        r2Bucket,
+        r2Key,
+        safeFile,
+        mimeType,
+        sizeBytes,
         isPrivate ? 1 : 0,
-        now
+        publicUrl || null,
+        input.entityId || null,
+        input.entityType || null,
+        Date.now()
       );
 
-    // Automatically remove replaced file if requested (by fileId or public/supabase URL)
-    if (input.replacePreviousFileId) {
-      await this.deleteFile(
-        input.replacePreviousFileId,
-        { uid: input.ownerUid, firebaseIdToken: input.firebaseIdToken },
-        'REPLACED'
-      ).catch(() => {});
-    } else if (input.replacePreviousUrl) {
-      const prevLoc = extractSupabaseLocationFromUrl(input.replacePreviousUrl);
-      if (prevLoc && prevLoc.objectPath !== objectPath) {
-        await this.deleteByLocation(
-          prevLoc,
-          { uid: input.ownerUid, firebaseIdToken: input.firebaseIdToken },
-          'REPLACED'
-        ).catch(() => {});
+    return {
+      ok: true,
+      provider: 'CLOUDFLARE_R2',
+      fileId,
+      bucket,
+      r2Bucket,
+      r2Key,
+      uploadUrl,
+      expiresAt,
+      mimeType,
+      isPrivate,
+      publicUrl,
+    };
+  }
+
+  public async confirmPresignedUpload(
+    fileId: string,
+    requester: StorageRequester
+  ): Promise<{ ok: true; file: StoredFileMetadata; url: string } | StorageFailureResult> {
+    const row = this.db
+      .prepare(`SELECT * FROM local_storage_files WHERE file_id = ? AND deleted_at IS NULL`)
+      .get(fileId) as Record<string, any> | undefined;
+    if (!row) {
+      return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'Upload record not found.' };
+    }
+    const meta = this.rowToMetadata(row);
+    if (!requester.isAdmin && meta.ownerUid !== requester.uid) {
+      return { ok: false, httpStatus: 403, code: 'FORBIDDEN', error: 'Permission denied.' };
+    }
+    if (meta.provider !== 'CLOUDFLARE_R2' || !meta.r2Bucket) {
+      return { ok: false, httpStatus: 400, code: 'INVALID_PROVIDER', error: 'Not a presigned R2 upload.' };
+    }
+
+    const head = await this.r2.headObject(meta.r2Bucket, meta.objectPath);
+    if (!head.exists) {
+      return { ok: false, httpStatus: 404, code: 'OBJECT_NOT_UPLOADED', error: 'File was not found in Cloudflare R2.' };
+    }
+
+    const finalSize = head.contentLength ?? meta.sizeBytes;
+    const rule = STORAGE_BUCKET_RULES[meta.bucket];
+    if (finalSize > rule.maxSizeBytes) {
+      await this.r2.deleteObject(meta.r2Bucket, meta.objectPath).catch(() => {});
+      this.db.prepare(`UPDATE local_storage_files SET deleted_at = ? WHERE file_id = ?`).run(Date.now(), fileId);
+      return {
+        ok: false,
+        httpStatus: 413,
+        code: 'FILE_TOO_LARGE',
+        error: `Uploaded file exceeds the ${rule.maxSizeMb} MB limit and was removed.`,
+      };
+    }
+
+    this.db
+      .prepare(`UPDATE local_storage_files SET upload_status = 'ACTIVE', size_bytes = ? WHERE file_id = ?`)
+      .run(finalSize, fileId);
+
+    let url = meta.publicUrl || `/api/storage/files/${encodeURIComponent(fileId)}`;
+    if (meta.isPrivate) {
+      const signed = await this.r2.createPresignedGetUrl({
+        r2Bucket: meta.r2Bucket,
+        r2Key: meta.objectPath,
+        expiresInSeconds: 300,
+      });
+      url = signed.signedUrl;
+    }
+
+    return {
+      ok: true,
+      file: { ...meta, sizeBytes: finalSize },
+      url,
+    };
+  }
+
+  public async uploadFile(input: UploadFileInput): Promise<UploadFileResult> {
+    if (!input.ownerUid) {
+      throw new StorageValidationError('AUTH_REQUIRED', 'Please sign in before uploading files.', 401);
+    }
+    if (!Buffer.isBuffer(input.bytes) || input.bytes.length === 0) {
+      throw new StorageValidationError('EMPTY_FILE', 'The selected file is empty.', 400);
+    }
+
+    const provider = this.assertWritableProvider();
+    const bucket = resolveStorageBucket(input.bucket);
+    const rule = STORAGE_BUCKET_RULES[bucket];
+
+    if (input.bytes.length > rule.maxSizeBytes) {
+      throw new StorageValidationError(
+        'FILE_TOO_LARGE',
+        `File exceeds the ${rule.maxSizeMb} MB limit for this folder.`,
+        413
+      );
+    }
+
+    const sniffedMime = sniffMimeTypeFromBytes(input.bytes);
+    const declaredMime = String(input.mimeType || '').trim().toLowerCase();
+    const mimeType = sniffedMime || declaredMime;
+
+    if (!mimeType || !rule.allowedMimes.includes(mimeType)) {
+      const label = rule.allowedMimes.includes('application/pdf')
+        ? 'JPG, PNG, WEBP, GIF, or PDF'
+        : 'JPG, PNG, WEBP, or GIF';
+      throw new StorageValidationError(
+        'UNSUPPORTED_FILE_TYPE',
+        `Unsupported file format. Please upload ${label}.`,
+        415
+      );
+    }
+
+    if (
+      sniffedMime &&
+      declaredMime &&
+      sniffedMime !== declaredMime &&
+      !(declaredMime === 'image/jpg' && sniffedMime === 'image/jpeg')
+    ) {
+      throw new StorageValidationError(
+        'MIME_MISMATCH',
+        'File contents do not match the declared file type.',
+        400
+      );
+    }
+
+    const usage = this.getUserUsage(input.ownerUid);
+    if (usage.usedBytes + input.bytes.length > this.userQuotaBytes) {
+      throw new StorageValidationError(
+        'QUOTA_EXCEEDED',
+        'Storage limit reached. Delete unused files to upload more.',
+        413
+      );
+    }
+
+    const sha256 = crypto.createHash('sha256').update(input.bytes).digest('hex');
+
+    if (input.deduplicate !== false) {
+      const existing = this.db
+        .prepare(
+          `SELECT * FROM local_storage_files
+           WHERE owner_uid = ? AND bucket = ? AND sha256 = ? AND provider = ?
+             AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(input.ownerUid, bucket, sha256, provider) as Record<string, any> | undefined;
+
+      if (existing) {
+        const meta = this.rowToMetadata(existing);
+        let exists = false;
+        let accessUrl = meta.publicUrl || `/api/storage/files/${encodeURIComponent(meta.fileId)}`;
+        if (meta.provider === 'CLOUDFLARE_R2' && meta.r2Bucket) {
+          const head = await this.r2.headObject(meta.r2Bucket, meta.objectPath);
+          exists = head.exists;
+          if (exists && meta.isPrivate) {
+            const signed = await this.r2.createPresignedGetUrl({
+              r2Bucket: meta.r2Bucket,
+              r2Key: meta.objectPath,
+              expiresInSeconds: 300,
+            });
+            accessUrl = signed.signedUrl;
+          }
+        } else {
+          const diskPath = this.resolveSafeDiskPath(meta.bucket, meta.objectPath);
+          exists = fs.existsSync(diskPath);
+          if (exists && meta.isPrivate) {
+            accessUrl = this.createLocalPrivateSignedUrl(meta.fileId).signedUrl;
+          }
+        }
+
+        if (exists) {
+          return {
+            success: true,
+            provider: meta.provider,
+            fileId: meta.fileId,
+            bucket: meta.bucket,
+            objectPath: meta.objectPath,
+            url: accessUrl,
+            publicUrl: meta.publicUrl,
+            downloadUrl: `/api/storage/files/${encodeURIComponent(meta.fileId)}?download=1`,
+            mimeType: meta.mimeType,
+            sizeBytes: meta.sizeBytes,
+            sha256: meta.sha256,
+            isPrivate: meta.isPrivate,
+            deduplicated: true,
+            uploadedAt: meta.createdAt,
+          };
+        }
       }
     }
 
-    const apiUrl = `/api/storage/files/${encodeURIComponent(fileId)}`;
+    const fileId = `f_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+    const safeOwner = sanitizePathSegment(input.ownerUid);
+    const safeFile = sanitizeFilename(input.filename, MIME_TO_EXT[mimeType] || '.bin');
+    const storedName = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
+    const relPath = `${safeOwner}/${storedName}`;
+    const createdAt = Date.now();
+    const isPrivate = isPrivateBucket(bucket);
+
+    let storedObjectPath = relPath;
+    let r2BucketName: string | null = null;
+    let publicUrl: string | undefined;
+    let accessUrl: string;
+
+    if (provider === 'CLOUDFLARE_R2') {
+      const target = this.r2.resolveBucketAndKey(bucket, relPath, isPrivate);
+      const putResult = await this.r2.putObject({
+        r2Bucket: target.r2Bucket,
+        r2Key: target.r2Key,
+        bytes: input.bytes,
+        contentType: mimeType,
+        isPrivate,
+        sha256,
+        ownerUid: input.ownerUid,
+      });
+      r2BucketName = putResult.r2Bucket;
+      storedObjectPath = target.r2Key;
+
+      if (isPrivate) {
+        const signed = await this.r2.createPresignedGetUrl({
+          r2Bucket: r2BucketName,
+          r2Key: target.r2Key,
+          expiresInSeconds: 300,
+        });
+        accessUrl = signed.signedUrl;
+      } else {
+        publicUrl = this.r2.buildPublicUrl(target.r2Key) || `/api/storage/files/${encodeURIComponent(fileId)}`;
+        accessUrl = publicUrl;
+      }
+    } else {
+      this.ensureLocalBucketDir(bucket);
+      const diskPath = this.resolveSafeDiskPath(bucket, relPath);
+      fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+      fs.writeFileSync(diskPath, input.bytes);
+      publicUrl = isPrivate
+        ? undefined
+        : `/api/local-files/${encodeURIComponent(bucket)}/${relPath.split('/').map(encodeURIComponent).join('/')}`;
+      accessUrl = isPrivate ? this.createLocalPrivateSignedUrl(fileId).signedUrl : publicUrl!;
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO local_storage_files (
+          file_id, owner_uid, owner_email, provider, bucket, r2_bucket, object_path,
+          original_filename, mime_type, size_bytes, sha256,
+          is_private, public_url, entity_id, entity_type, upload_status, created_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, NULL)`
+      )
+      .run(
+        fileId,
+        input.ownerUid,
+        input.ownerEmail || null,
+        provider,
+        bucket,
+        r2BucketName,
+        storedObjectPath,
+        safeFile,
+        mimeType,
+        input.bytes.length,
+        sha256,
+        isPrivate ? 1 : 0,
+        publicUrl || null,
+        input.entityId || null,
+        input.entityType || null,
+        createdAt
+      );
+
+    // Best-effort cleanup of replaced file owned by the same user
+    if (input.replacePreviousFileId) {
+      await this.deleteFile(input.replacePreviousFileId, { uid: input.ownerUid }).catch(() => {});
+    } else if (input.replacePreviousUrl) {
+      await this.deleteByLocation({ url: input.replacePreviousUrl }, { uid: input.ownerUid }).catch(() => {});
+    }
+
     return {
       success: true,
+      provider,
       fileId,
-      provider: 'SUPABASE',
       bucket,
-      objectPath,
-      storageReference: `supabase://${bucket}/${objectPath}`,
-      url: isPrivate ? apiUrl : publicUrl || apiUrl,
+      objectPath: storedObjectPath,
+      url: accessUrl,
       publicUrl,
-      signedUrl,
-      signedUrlExpiresAt: signedUrl ? now + 300_000 : undefined,
-      downloadUrl: `${apiUrl}?download=1`,
-      filename: safeFilename,
-      mimeType: detectedMime,
+      downloadUrl: `/api/storage/files/${encodeURIComponent(fileId)}?download=1`,
+      mimeType,
       sizeBytes: input.bytes.length,
       sha256,
       isPrivate,
       deduplicated: false,
-      uploadedAt: now,
+      uploadedAt: createdAt,
     };
   }
 
   public getMetadata(fileId: string): StoredFileMetadata | null {
     const row = this.db
-      .prepare(`SELECT * FROM storage_objects_index WHERE file_id = ? AND deleted_at IS NULL`)
+      .prepare(
+        `SELECT * FROM local_storage_files
+         WHERE file_id = ? AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'`
+      )
       .get(fileId) as Record<string, any> | undefined;
     return row ? this.rowToMetadata(row) : null;
   }
 
-  public getMetadataByLocation(bucket: string, objectPath: string): StoredFileMetadata | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM storage_objects_index WHERE bucket = ? AND object_path = ? AND deleted_at IS NULL LIMIT 1`
-      )
-      .get(bucket, objectPath) as Record<string, any> | undefined;
-    return row ? this.rowToMetadata(row) : null;
-  }
+  public listFilesForOwner(ownerUid: string, bucketOrFolder?: string): StoredFileMetadata[] {
+    if (bucketOrFolder) {
+      const bucket = resolveStorageBucket(bucketOrFolder);
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM local_storage_files
+           WHERE owner_uid = ? AND bucket = ? AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'
+           ORDER BY created_at DESC LIMIT 500`
+        )
+        .all(ownerUid, bucket) as Record<string, any>[];
+      return rows.map((r) => this.rowToMetadata(r));
+    }
 
-  public listFilesForOwner(ownerUid: string, bucketFilter?: string): StoredFileMetadata[] {
-    const bucket = bucketFilter ? normalizeSupabaseBucket(bucketFilter) : null;
-    const rows = bucket
-      ? (this.db
-          .prepare(
-            `SELECT * FROM storage_objects_index WHERE owner_uid = ? AND bucket = ? AND status = 'ACTIVE' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 200`
-          )
-          .all(ownerUid, bucket) as Record<string, any>[])
-      : (this.db
-          .prepare(
-            `SELECT * FROM storage_objects_index WHERE owner_uid = ? AND status = 'ACTIVE' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 200`
-          )
-          .all(ownerUid) as Record<string, any>[]);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM local_storage_files
+         WHERE owner_uid = ? AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'
+         ORDER BY created_at DESC LIMIT 500`
+      )
+      .all(ownerUid) as Record<string, any>[];
     return rows.map((r) => this.rowToMetadata(r));
   }
 
   public listAllActiveFiles(limit = 500): StoredFileMetadata[] {
+    const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 1000);
     const rows = this.db
       .prepare(
-        `SELECT * FROM storage_objects_index WHERE status = 'ACTIVE' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT ?`
+        `SELECT * FROM local_storage_files
+         WHERE deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'
+         ORDER BY created_at DESC LIMIT ?`
       )
-      .all(limit) as Record<string, any>[];
+      .all(safeLimit) as Record<string, any>[];
     return rows.map((r) => this.rowToMetadata(r));
   }
 
   public async getSignedAccessUrl(
-    params: { fileId?: string; bucket?: string; objectPath?: string; expiresInSeconds?: number },
-    requester?: { uid: string; isAdmin?: boolean; firebaseIdToken?: string } | null
-  ): Promise<
-    | { ok: true; signedUrl: string; expiresAt: number; bucket: SupabaseBucketId; objectPath: string }
-    | { ok: false; httpStatus: number; code: string; error: string }
-  > {
-    let bucket: SupabaseBucketId | null = null;
-    let objectPath = '';
-    let ownerUid = '';
-    let isPrivate = true;
-
-    if (params.fileId) {
-      const meta = this.getMetadata(params.fileId);
-      if (!meta) {
-        return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found.' };
-      }
-      bucket = meta.bucket;
-      objectPath = meta.objectPath;
-      ownerUid = meta.ownerUid;
-      isPrivate = meta.isPrivate;
-    } else if (params.bucket && params.objectPath) {
-      bucket = normalizeSupabaseBucket(params.bucket);
-      objectPath = String(params.objectPath).replace(/^\/+/, '');
-      if (!bucket || !objectPath || objectPath.includes('..')) {
-        return { ok: false, httpStatus: 400, code: 'INVALID_STORAGE_PATH', error: 'Invalid bucket or object path.' };
-      }
-      isPrivate = isPrivateSupabaseBucket(bucket);
-      const indexed = this.getMetadataByLocation(bucket, objectPath);
-      ownerUid = indexed?.ownerUid || objectPath.split('/')[0] || '';
-    } else {
-      return { ok: false, httpStatus: 400, code: 'MISSING_FILE_REF', error: 'fileId or bucket+objectPath is required.' };
+    target: {
+      fileId?: string;
+      bucket?: string;
+      objectPath?: string;
+      expiresInSeconds?: number;
+      download?: boolean;
+      filename?: string;
+    },
+    requester: StorageRequester
+  ): Promise<SignedUrlResult | StorageFailureResult> {
+    let meta: StoredFileMetadata | null = null;
+    if (target.fileId) {
+      meta = this.getMetadata(String(target.fileId));
+    } else if (target.bucket && target.objectPath) {
+      const bucket = resolveStorageBucket(target.bucket);
+      const row = this.db
+        .prepare(
+          `SELECT * FROM local_storage_files
+           WHERE bucket = ? AND object_path = ? AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'
+           LIMIT 1`
+        )
+        .get(bucket, String(target.objectPath)) as Record<string, any> | undefined;
+      meta = row ? this.rowToMetadata(row) : null;
+    } else if (target.objectPath) {
+      const cleanPath = String(target.objectPath).replace(/^\/+/, '');
+      const row = this.db
+        .prepare(
+          `SELECT * FROM local_storage_files
+           WHERE object_path = ? AND deleted_at IS NULL AND COALESCE(upload_status, 'ACTIVE') = 'ACTIVE'
+           LIMIT 1`
+        )
+        .get(cleanPath) as Record<string, any> | undefined;
+      meta = row ? this.rowToMetadata(row) : null;
     }
 
-    if (isPrivate) {
-      if (!requester?.uid) {
-        return {
-          ok: false,
-          httpStatus: 401,
-          code: 'AUTH_REQUIRED',
-          error: 'Authentication is required to access private documents.',
-        };
-      }
-      if (requester.uid !== ownerUid && !requester.isAdmin) {
-        return {
-          ok: false,
-          httpStatus: 403,
-          code: 'FORBIDDEN_FILE_ACCESS',
-          error: 'Permission denied: You do not own this private document.',
-        };
-      }
+    if (!meta) {
+      return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found.' };
     }
 
-    const client = this.getClient(requester?.firebaseIdToken);
-    if (!isPrivate) {
-      const { data } = client.storage.from(bucket).getPublicUrl(objectPath);
+    if (meta.isPrivate && !requester.isAdmin && meta.ownerUid !== requester.uid) {
+      return { ok: false, httpStatus: 403, code: 'FORBIDDEN', error: 'You do not have permission to access this file.' };
+    }
+
+    if (!meta.isPrivate && meta.publicUrl && !target.download) {
       return {
         ok: true,
-        signedUrl: data.publicUrl,
-        expiresAt: Date.now() + 86_400_000,
-        bucket,
-        objectPath,
+        signedUrl: meta.publicUrl,
+        expiresAt: Date.now() + 3600 * 1000,
+        bucket: meta.bucket,
+        objectPath: meta.objectPath,
       };
     }
 
-    const expiresIn = Math.min(Math.max(Number(params.expiresInSeconds || 300), 60), 3600);
-    const { data, error } = await client.storage.from(bucket).createSignedUrl(objectPath, expiresIn);
-    if (error || !data?.signedUrl) {
-      const msg = error?.message || 'Unable to generate expiring signed URL from Supabase.';
-      const lower = msg.toLowerCase();
-      if (lower.includes('row-level security') || lower.includes('policy') || lower.includes('unauthorized') || lower.includes('jwt')) {
+    if (meta.provider === 'CLOUDFLARE_R2' && meta.r2Bucket) {
+      if (!this.r2.isConfigured()) {
         return {
           ok: false,
-          httpStatus: 403,
-          code: 'SUPABASE_RLS_DENIED',
-          error: `Supabase denied signed URL (${msg}). Ensure Firebase Third-Party Auth, role="authenticated" claim, and supabase/storage_setup.sql RLS policies match the active Firebase project.`,
+          httpStatus: 503,
+          code: 'R2_NOT_CONFIGURED',
+          error: 'Cloudflare R2 is not configured to sign this private file.',
         };
       }
+      const safeName = String(target.filename || meta.originalFilename || 'document').replace(/[\r\n"]/g, '');
+      const responseContentDisposition = target.download
+        ? `attachment; filename="${safeName}"`
+        : `inline; filename="${safeName}"`;
+      const { signedUrl, expiresAt } = await this.r2.createPresignedGetUrl({
+        r2Bucket: meta.r2Bucket,
+        r2Key: meta.objectPath,
+        expiresInSeconds: target.expiresInSeconds,
+        responseContentDisposition,
+      });
       return {
-        ok: false,
-        httpStatus: 502,
-        code: 'SIGNED_URL_FAILED',
-        error: msg,
+        ok: true,
+        signedUrl,
+        expiresAt,
+        bucket: meta.bucket,
+        objectPath: meta.objectPath,
       };
     }
 
+    const { signedUrl, expiresAt } = this.createLocalPrivateSignedUrl(meta.fileId, target.expiresInSeconds);
     return {
       ok: true,
-      signedUrl: data.signedUrl,
-      expiresAt: Date.now() + expiresIn * 1000,
-      bucket,
-      objectPath,
+      signedUrl,
+      expiresAt,
+      bucket: meta.bucket,
+      objectPath: meta.objectPath,
     };
+  }
+
+  public async readPublicFileBytes(
+    rawBucket: string,
+    rawObjectPath: string
+  ): Promise<{ ok: true; bytes: Buffer; mimeType: string; filename: string } | StorageFailureResult> {
+    const bucket = resolveStorageBucket(rawBucket);
+    if (isPrivateBucket(bucket)) {
+      return { ok: false, httpStatus: 403, code: 'PRIVATE_FILE', error: 'Private files require a signed link.' };
+    }
+
+    let diskPath: string;
+    try {
+      diskPath = this.resolveSafeDiskPath(bucket, rawObjectPath);
+    } catch {
+      return { ok: false, httpStatus: 400, code: 'INVALID_PATH', error: 'Invalid file path.' };
+    }
+
+    if (!fs.existsSync(diskPath)) {
+      return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found.' };
+    }
+
+    const bytes = fs.readFileSync(diskPath);
+    const row = this.db
+      .prepare(
+        `SELECT mime_type, original_filename FROM local_storage_files
+         WHERE bucket = ? AND object_path = ? AND deleted_at IS NULL LIMIT 1`
+      )
+      .get(bucket, rawObjectPath) as { mime_type?: string; original_filename?: string } | undefined;
+
+    const mimeType = row?.mime_type || sniffMimeTypeFromBytes(bytes) || 'application/octet-stream';
+    const filename = row?.original_filename || path.basename(diskPath);
+    return { ok: true, bytes, mimeType, filename };
   }
 
   public async readFileBytes(
     fileId: string,
-    requester?: { uid: string; isAdmin?: boolean; firebaseIdToken?: string } | null
-  ): Promise<
-    | { ok: true; metadata: StoredFileMetadata; bytes: Buffer }
-    | { ok: false; httpStatus: number; code: string; error: string }
-  > {
-    const metadata = this.getMetadata(fileId);
-    if (!metadata) {
+    requester: StorageRequester | null
+  ): Promise<{ ok: true; bytes: Buffer; metadata: StoredFileMetadata } | StorageFailureResult> {
+    const meta = this.getMetadata(fileId);
+    if (!meta) {
       return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found.' };
     }
 
-    if (metadata.isPrivate) {
-      if (!requester?.uid) {
+    if (meta.isPrivate) {
+      if (!requester) {
+        return { ok: false, httpStatus: 401, code: 'AUTH_REQUIRED', error: 'Sign in to access this private file.' };
+      }
+      if (!requester.isAdmin && meta.ownerUid !== requester.uid) {
+        return { ok: false, httpStatus: 403, code: 'FORBIDDEN', error: 'You do not have permission to view this file.' };
+      }
+    }
+
+    if (meta.provider === 'CLOUDFLARE_R2' && meta.r2Bucket) {
+      if (!this.r2.isConfigured()) {
         return {
           ok: false,
-          httpStatus: 401,
-          code: 'AUTH_REQUIRED',
-          error: 'Authentication is required to access private documents.',
+          httpStatus: 503,
+          code: 'R2_NOT_CONFIGURED',
+          error: 'Cloudflare R2 credentials are not configured on the server.',
         };
       }
-      if (requester.uid !== metadata.ownerUid && !requester.isAdmin) {
+      try {
+        const bytes = await this.r2.getObjectBytes(meta.r2Bucket, meta.objectPath);
+        return { ok: true, bytes, metadata: meta };
+      } catch (err: any) {
         return {
           ok: false,
-          httpStatus: 403,
-          code: 'FORBIDDEN_FILE_ACCESS',
-          error: 'Permission denied: You do not own this private document.',
+          httpStatus: 404,
+          code: 'FILE_MISSING',
+          error: err?.message || 'File could not be retrieved from Cloudflare R2.',
         };
       }
     }
 
-    const client = this.getClient(requester?.firebaseIdToken);
-    const { data, error } = await client.storage.from(metadata.bucket).download(metadata.objectPath);
-    if (error || !data) {
-      return {
-        ok: false,
-        httpStatus: 404,
-        code: 'SUPABASE_DOWNLOAD_FAILED',
-        error: error?.message || 'Unable to download file from Supabase Storage.',
-      };
+    const diskPath = this.resolveSafeDiskPath(meta.bucket, meta.objectPath);
+    if (!fs.existsSync(diskPath)) {
+      return { ok: false, httpStatus: 404, code: 'FILE_MISSING', error: 'File is missing from disk.' };
     }
 
-    const bytes = Buffer.from(await data.arrayBuffer());
-    return { ok: true, metadata, bytes };
+    return {
+      ok: true,
+      bytes: fs.readFileSync(diskPath),
+      metadata: meta,
+    };
   }
 
   public async deleteFile(
     fileId: string,
-    requester: { uid: string; isAdmin?: boolean; firebaseIdToken?: string },
-    targetStatus: 'DELETED' | 'REPLACED' = 'DELETED'
-  ): Promise<
-    | { ok: true; fileId: string; bucket: SupabaseBucketId; objectPath: string }
-    | { ok: false; httpStatus: number; code: string; error: string }
-  > {
-    if (!requester?.uid) {
-      return { ok: false, httpStatus: 401, code: 'AUTH_REQUIRED', error: 'Authentication required.' };
+    requester: StorageRequester
+  ): Promise<{ ok: true; fileId: string; bucket: StorageBucketId; objectPath: string } | StorageFailureResult> {
+    const meta = this.getMetadata(fileId);
+    if (!meta) {
+      return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found.' };
     }
 
-    const metadata = this.getMetadata(fileId);
-    if (!metadata) {
-      return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found or already deleted.' };
+    if (!requester.isAdmin && meta.ownerUid !== requester.uid) {
+      return { ok: false, httpStatus: 403, code: 'FORBIDDEN', error: 'You do not have permission to delete this file.' };
     }
 
-    if (metadata.ownerUid !== requester.uid && !requester.isAdmin) {
-      return {
-        ok: false,
-        httpStatus: 403,
-        code: 'FORBIDDEN_FILE_DELETE',
-        error: 'Permission denied: You do not own this file.',
-      };
-    }
+    this.db.prepare(`UPDATE local_storage_files SET deleted_at = ? WHERE file_id = ?`).run(Date.now(), fileId);
 
-    const client = this.getClient(requester.firebaseIdToken);
-    const { error } = await client.storage.from(metadata.bucket).remove([metadata.objectPath]);
-    if (error) {
-      return {
-        ok: false,
-        httpStatus: 502,
-        code: 'SUPABASE_DELETE_FAILED',
-        error: error.message || 'Unable to delete file from Supabase Storage.',
-      };
-    }
-
-    this.db
-      .prepare(`UPDATE storage_objects_index SET status = ?, deleted_at = ? WHERE file_id = ?`)
-      .run(targetStatus, Date.now(), fileId);
-
-    return {
-      ok: true,
-      fileId,
-      bucket: metadata.bucket,
-      objectPath: metadata.objectPath,
-    };
-  }
-
-  public async deleteByLocation(
-    location: { bucket?: string; objectPath?: string; url?: string },
-    requester: { uid: string; isAdmin?: boolean; firebaseIdToken?: string },
-    targetStatus: 'DELETED' | 'REPLACED' = 'DELETED'
-  ): Promise<
-    | { ok: true; fileId?: string; bucket: SupabaseBucketId; objectPath: string }
-    | { ok: false; httpStatus: number; code: string; error: string }
-  > {
-    if (!requester?.uid) {
-      return { ok: false, httpStatus: 401, code: 'AUTH_REQUIRED', error: 'Authentication required.' };
-    }
-
-    const fromUrl = location.url ? extractSupabaseLocationFromUrl(location.url) : null;
-    const bucket = normalizeSupabaseBucket(location.bucket || fromUrl?.bucket);
-    const objectPath = String(location.objectPath || fromUrl?.objectPath || '').replace(/^\/+/, '');
-    if (!bucket || !objectPath || objectPath.includes('..')) {
-      return { ok: false, httpStatus: 400, code: 'INVALID_STORAGE_PATH', error: 'Invalid Supabase bucket or object path.' };
-    }
-
-    const indexed = this.getMetadataByLocation(bucket, objectPath);
-    const safeUidPrefix = requester.uid.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const pathOwnedByRequester =
-      objectPath.startsWith(`${requester.uid}/`) || objectPath.startsWith(`${safeUidPrefix}/`);
-    const indexedOwnedByRequester = indexed ? indexed.ownerUid === requester.uid : false;
-
-    if (!requester.isAdmin && !indexedOwnedByRequester && !(indexed === null && pathOwnedByRequester)) {
-      return {
-        ok: false,
-        httpStatus: 403,
-        code: 'FORBIDDEN_FILE_DELETE',
-        error: 'Permission denied: You do not own this file.',
-      };
-    }
-
-    const client = this.getClient(requester.firebaseIdToken);
-    const { error } = await client.storage.from(bucket).remove([objectPath]);
-    if (error) {
-      return {
-        ok: false,
-        httpStatus: 502,
-        code: 'SUPABASE_DELETE_FAILED',
-        error: error.message || 'Unable to delete file from Supabase Storage.',
-      };
-    }
-
-    if (indexed) {
-      this.db
-        .prepare(`UPDATE storage_objects_index SET status = ?, deleted_at = ? WHERE file_id = ?`)
-        .run(targetStatus, Date.now(), indexed.fileId);
-    }
-
-    return {
-      ok: true,
-      fileId: indexed?.fileId,
-      bucket,
-      objectPath,
-    };
-  }
-
-  public async cleanupUnusedFiles(params: {
-    requester: { uid: string; isAdmin?: boolean; firebaseIdToken?: string };
-    referencedUrlsOrPaths?: string[];
-    olderThanMs?: number;
-    targetOwnerUid?: string;
-  }): Promise<{ scanned: number; deletedCount: number; freedBytes: number; deletedFileIds: string[] }> {
-    const ownerFilter =
-      params.requester.isAdmin && params.targetOwnerUid
-        ? params.targetOwnerUid
-        : params.requester.isAdmin && !params.targetOwnerUid
-          ? null
-          : params.requester.uid;
-
-    const candidates = ownerFilter
-      ? this.listFilesForOwner(ownerFilter)
-      : this.listAllActiveFiles(500);
-
-    const refsSet = new Set((params.referencedUrlsOrPaths || []).filter(Boolean));
-    const cutoff = params.olderThanMs ? Date.now() - params.olderThanMs : Number.MAX_SAFE_INTEGER;
-
-    const deletedFileIds: string[] = [];
-    let freedBytes = 0;
-
-    for (const file of candidates) {
-      if (file.createdAt > cutoff) continue;
-      const apiPath = `/api/storage/files/${encodeURIComponent(file.fileId)}`;
-      const isReferenced =
-        refsSet.has(file.fileId) ||
-        refsSet.has(file.objectPath) ||
-        (file.publicUrl ? refsSet.has(file.publicUrl) : false) ||
-        refsSet.has(apiPath);
-
-      if (!isReferenced) {
-        const res = await this.deleteFile(file.fileId, params.requester);
-        if (res.ok) {
-          deletedFileIds.push(file.fileId);
-          freedBytes += file.sizeBytes;
+    if (meta.provider === 'CLOUDFLARE_R2' && meta.r2Bucket && this.r2.isConfigured()) {
+      await this.r2.deleteObject(meta.r2Bucket, meta.objectPath).catch(() => {});
+    } else {
+      try {
+        const diskPath = this.resolveSafeDiskPath(meta.bucket, meta.objectPath);
+        if (fs.existsSync(diskPath)) {
+          fs.unlinkSync(diskPath);
         }
+      } catch {
+        // Ignore missing disk file after marking deleted
       }
     }
 
-    return {
-      scanned: candidates.length,
-      deletedCount: deletedFileIds.length,
-      freedBytes,
-      deletedFileIds,
-    };
+    return { ok: true, fileId: meta.fileId, bucket: meta.bucket, objectPath: meta.objectPath };
   }
 
-  public close(): void {
-    this.db.close();
+  public async deleteByLocation(
+    target: { url?: string; bucket?: string; objectPath?: string },
+    requester: StorageRequester
+  ): Promise<{ ok: true; fileId: string; bucket: StorageBucketId; objectPath: string } | StorageFailureResult> {
+    if (target.url) {
+      const byPublicUrl = this.db
+        .prepare(
+          `SELECT file_id FROM local_storage_files
+           WHERE public_url = ? AND deleted_at IS NULL LIMIT 1`
+        )
+        .get(String(target.url)) as { file_id?: string } | undefined;
+      if (byPublicUrl?.file_id) {
+        return this.deleteFile(byPublicUrl.file_id, requester);
+      }
+    }
+
+    const parsed = target.url ? extractLocalFileLocation(target.url) : null;
+    if (parsed?.fileId) {
+      return this.deleteFile(parsed.fileId, requester);
+    }
+
+    const bucket = target.bucket ? resolveStorageBucket(target.bucket) : parsed?.bucket;
+    const objectPath = target.objectPath || parsed?.objectPath;
+    if (!bucket || !objectPath) {
+      return { ok: false, httpStatus: 400, code: 'INVALID_LOCATION', error: 'Could not identify the file to delete.' };
+    }
+
+    const row = this.db
+      .prepare(
+        `SELECT file_id FROM local_storage_files
+         WHERE bucket = ? AND object_path = ? AND deleted_at IS NULL LIMIT 1`
+      )
+      .get(bucket, objectPath) as { file_id?: string } | undefined;
+
+    if (!row?.file_id) {
+      return { ok: false, httpStatus: 404, code: 'FILE_NOT_FOUND', error: 'File not found.' };
+    }
+    return this.deleteFile(row.file_id, requester);
   }
 
-  private rowToMetadata(row: Record<string, any>): StoredFileMetadata {
-    return {
-      fileId: String(row.file_id),
-      ownerUid: String(row.owner_uid),
-      ownerEmail: row.owner_email ? String(row.owner_email) : undefined,
-      bucket: String(row.bucket) as SupabaseBucketId,
-      objectPath: String(row.object_path),
-      entityId: row.entity_id ? String(row.entity_id) : undefined,
-      entityType: row.entity_type ? String(row.entity_type) : undefined,
-      originalFilename: String(row.original_filename),
-      mimeType: String(row.mime_type) as AllowedMimeType,
-      sizeBytes: Number(row.size_bytes),
-      sha256: String(row.sha256),
-      publicUrl: row.public_url ? String(row.public_url) : undefined,
-      isPrivate: Number(row.is_private) === 1,
-      status: (row.status || 'ACTIVE') as StoredFileMetadata['status'],
-      createdAt: Number(row.created_at),
-      deletedAt: row.deleted_at ? Number(row.deleted_at) : undefined,
-    };
+  public async cleanupUnusedFiles(params: {
+    requester: StorageRequester;
+    referencedUrlsOrPaths: string[];
+    olderThanMs?: number;
+    targetOwnerUid?: string;
+  }): Promise<{ deletedCount: number; freedBytes: number }> {
+    const ownerFilter =
+      params.requester.isAdmin && params.targetOwnerUid ? params.targetOwnerUid : params.requester.uid;
+    const olderThanCutoff = Date.now() - (params.olderThanMs ?? 24 * 3600 * 1000);
+    const refSet = new Set(params.referencedUrlsOrPaths.map((s) => String(s || '').trim()).filter(Boolean));
+
+    const candidates = this.listFilesForOwner(ownerFilter);
+    let deletedCount = 0;
+    let freedBytes = 0;
+
+    for (const file of candidates) {
+      if (file.createdAt > olderThanCutoff) continue;
+      const isReferenced =
+        refSet.has(file.fileId) ||
+        refSet.has(file.objectPath) ||
+        (file.publicUrl ? refSet.has(file.publicUrl) : false);
+      if (isReferenced) continue;
+
+      const res = await this.deleteFile(file.fileId, params.requester);
+      if (res.ok) {
+        deletedCount += 1;
+        freedBytes += file.sizeBytes;
+      }
+    }
+
+    return { deletedCount, freedBytes };
   }
 }
 
-export function createSupabaseStorageService(options?: StorageServiceOptions): SupabaseStorageService {
-  return new SupabaseStorageService(options);
+export function createLocalStorageService(options?: StorageServiceOptions): StorageService {
+  return new StorageService(options);
 }

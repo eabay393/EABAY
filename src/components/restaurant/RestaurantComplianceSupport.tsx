@@ -1,8 +1,14 @@
-import React, { useState } from 'react';
-import { ShieldCheck, Bell, HelpCircle, Settings, Upload, CheckCircle2, AlertCircle, FileText, Send, MessageCircle, Eye, Download, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { RefreshCw, CheckCircle2, AlertTriangle, Clock, ShieldCheck, XCircle } from 'lucide-react';
 import { Restaurant } from '../../types';
 import { BusinessSupportHub } from '../support/BusinessSupportHub';
-import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { VerificationCenter } from '../security/VerificationCenter';
+import { TrustBadge } from '../common/TrustBadge';
+import { fetchVerificationStatusFromServer } from '../../lib/adminVerificationService';
+import { formatDateTimeLabel, getVerificationStatusMeta } from '../../lib/adminVerificationStatus';
+import { doc, getDoc } from '../../lib/firebase';
+import { db } from '../../lib/firebase';
+import { useAppStore } from '../../store/useAppStore';
 
 interface Props {
   restaurant: Restaurant;
@@ -13,12 +19,9 @@ interface Props {
 export const RestaurantComplianceSupport: React.FC<Props> = ({
   restaurant,
   mode,
-  onUpdateRestaurant
+  onUpdateRestaurant,
 }) => {
-  // Support state
-  const [ticketSubject, setTicketSubject] = useState('');
-  const [ticketMessage, setTicketMessage] = useState('');
-  const [ticketSent, setTicketSent] = useState(false);
+  const { user, setUser } = useAppStore();
 
   // Settings state
   const [autoAcceptOrders, setAutoAcceptOrders] = useState(false);
@@ -27,171 +30,193 @@ export const RestaurantComplianceSupport: React.FC<Props> = ({
   const [smsAlerts, setSmsAlerts] = useState(true);
   const [emailDigest, setEmailDigest] = useState(true);
 
-  const handleSendTicket = (e: React.FormEvent) => {
-    e.preventDefault();
-    setTicketSent(true);
-    setTimeout(() => {
-      setTicketSubject('');
-      setTicketMessage('');
-      setTicketSent(false);
-      alert("Your support request has been submitted to your EABAY Restaurant Account Manager.");
-    }, 1500);
+  // Real verification state (never hardcoded to verified)
+  const [liveStatus, setLiveStatus] = useState<string>(restaurant.status || 'PENDING_VERIFICATION');
+  const [rejectionReason, setRejectionReason] = useState<string | undefined>(
+    (restaurant as any).rejectionReason || undefined
+  );
+  const [requestedNote, setRequestedNote] = useState<string | undefined>(
+    (restaurant as any).requestedDocumentsNote || (restaurant as any).verificationNotes || undefined
+  );
+  const [approvedAt, setApprovedAt] = useState<number | undefined>((restaurant as any).approvedAt || undefined);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadLiveVerification = async () => {
+    setRefreshing(true);
+    try {
+      const [restSnap, privSnap, serverData] = await Promise.all([
+        getDoc(doc(db, 'restaurants', restaurant.id)).catch(() => null),
+        user?.uid ? getDoc(doc(db, 'users', user.uid, 'private', 'business')).catch(() => null) : Promise.resolve(null),
+        fetchVerificationStatusFromServer(restaurant.id),
+      ]);
+
+      let nextStatus = restaurant.status || 'PENDING_VERIFICATION';
+      let nextReason: string | undefined = (restaurant as any).rejectionReason;
+      let nextNote: string | undefined = (restaurant as any).requestedDocumentsNote || (restaurant as any).verificationNotes;
+      let nextApprovedAt: number | undefined = (restaurant as any).approvedAt;
+
+      if (restSnap?.exists()) {
+        const d = restSnap.data() as Record<string, any>;
+        if (d.status) nextStatus = String(d.status);
+        if (d.rejectionReason) nextReason = String(d.rejectionReason);
+        if (d.requestedDocumentsNote) nextNote = String(d.requestedDocumentsNote);
+        if (d.verificationNotes && !nextNote) nextNote = String(d.verificationNotes);
+        if (d.approvedAt) nextApprovedAt = Number(d.approvedAt);
+      }
+
+      if (privSnap?.exists()) {
+        const p = privSnap.data() as Record<string, any>;
+        if (p.rejectionReason && !nextReason) nextReason = String(p.rejectionReason);
+        if (p.requestedDocumentsNote && !nextNote) nextNote = String(p.requestedDocumentsNote);
+        if (p.approvedAt && !nextApprovedAt) nextApprovedAt = Number(p.approvedAt);
+      }
+
+      if (serverData?.status) {
+        nextStatus = serverData.status;
+      }
+      if (serverData?.rejectionReason) {
+        nextReason = serverData.rejectionReason;
+      }
+      if (serverData?.notes && nextStatus === 'VERIFICATION_REQUIRED') {
+        nextNote = serverData.notes;
+      }
+      if (serverData?.approvedAt) {
+        nextApprovedAt = serverData.approvedAt;
+      }
+
+      setLiveStatus(nextStatus);
+      setRejectionReason(nextReason);
+      setRequestedNote(nextNote);
+      setApprovedAt(nextApprovedAt);
+
+      if (onUpdateRestaurant && nextStatus !== restaurant.status) {
+        onUpdateRestaurant({ status: nextStatus as any });
+      }
+      if (user && nextStatus !== user.status) {
+        setUser({ ...user, status: nextStatus as any });
+      }
+    } finally {
+      setRefreshing(false);
+    }
   };
 
-  const [uploadingDocKey, setUploadingDocKey] = useState<string | null>(null);
-  const [docUploadMessage, setDocUploadMessage] = useState<{ text: string; isError: boolean } | null>(null);
-
-  const verificationDocs = [
-    { title: 'Business Registration / Commercial License', status: 'VERIFIED', key: 'businessReg' },
-    { title: 'Food Hygiene & Health Safety Certificate', status: 'VERIFIED', key: 'hygiene' },
-    { title: 'Owner National ID / Passport', status: 'VERIFIED', key: 'nationalId' },
-    { title: 'Proof of Physical Address (Utility Bill / Lease)', status: 'VERIFIED', key: 'addressProof' },
-    { title: 'Tax Identification Number (TIN) / VAT Certificate', status: 'VERIFIED', key: 'tin' },
-  ];
-
-  const handleReplaceVerificationDoc = async (
-    docKey: string,
-    docTitle: string,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    setUploadingDocKey(docKey);
-    setDocUploadMessage(null);
-    const res = await cloudStorageService.uploadFile(
-      file,
-      file.name,
-      'verification_documents',
-      restaurant.id
-    );
-    setUploadingDocKey(null);
-
-    if (!res.success || !res.url) {
-      setDocUploadMessage({ text: res.error || 'Failed to upload document.', isError: true });
-      return;
+  useEffect(() => {
+    if (mode === 'verification') {
+      loadLiveVerification();
     }
+  }, [mode, restaurant.id]);
 
-    const existingDocs = restaurant.verificationDocuments || [];
-    const updatedDocs = [
-      ...existingDocs.filter((d) => d.type !== docKey && d.type !== docTitle),
-      {
-        id: res.fileId || `doc-${Date.now()}`,
-        type: docKey,
-        name: file.name,
-        url: res.url,
-        status: 'PENDING' as const,
-        uploadedAt: Date.now(),
-      },
-    ];
-
-    if (onUpdateRestaurant) {
-      onUpdateRestaurant({ verificationDocuments: updatedDocs });
-    }
-    setDocUploadMessage({ text: `Uploaded ${file.name} for compliance review.`, isError: false });
-  };
+  const statusMeta = getVerificationStatusMeta(liveStatus);
+  const displayNote =
+    statusMeta.canonical === 'REJECTED' || statusMeta.canonical === 'SUSPENDED'
+      ? rejectionReason
+      : statusMeta.canonical === 'VERIFICATION_REQUIRED'
+        ? requestedNote || rejectionReason
+        : undefined;
 
   return (
     <div className="space-y-6">
       {/* Dynamic Header */}
-      <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm">
-        <h2 className="text-xl font-black text-slate-900 leading-tight">
-          {mode === 'verification' && 'Compliance & Verification Documents'}
-          {mode === 'notifications' && 'Notification Preferences'}
-          {mode === 'support' && 'Partner Support & Help Center'}
-          {mode === 'settings' && 'Store Automation & Kitchen Settings'}
-        </h2>
-        <p className="text-xs font-bold text-slate-500">
-          {mode === 'verification' && 'Official business registration, licenses, and hygiene credentials'}
-          {mode === 'notifications' && 'Configure alerts for new orders, customer chats, and payment receipts'}
-          {mode === 'support' && 'Get 24/7 dedicated assistance from the EABAY merchant operations desk'}
-          {mode === 'settings' && 'Automatic order dispatching, busy mode delays, and general system toggles'}
-        </p>
+      <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-xl font-black text-slate-900 leading-tight">
+              {mode === 'verification' && 'Business Verification Status & Documents'}
+              {mode === 'notifications' && 'Notification Preferences'}
+              {mode === 'support' && 'Partner Support & Help Center'}
+              {mode === 'settings' && 'Store Automation & Kitchen Settings'}
+            </h2>
+            {mode === 'verification' && (
+              <TrustBadge status={liveStatus} type="RESTAURANT" showUnverified={true} size="sm" />
+            )}
+          </div>
+          <p className="text-xs font-bold text-slate-500 mt-1">
+            {mode === 'verification' &&
+              'Real-time administrator verification status, requested documents, and secure Cloudflare R2 uploads.'}
+            {mode === 'notifications' && 'Configure alerts for new orders, customer chats, and payment receipts'}
+            {mode === 'support' && 'Get dedicated assistance from the EABAY merchant operations desk'}
+            {mode === 'settings' && 'Automatic order dispatching, busy mode delays, and general system toggles'}
+          </p>
+        </div>
+
+        {mode === 'verification' && (
+          <button
+            type="button"
+            onClick={loadLiveVerification}
+            disabled={refreshing}
+            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Refresh Status
+          </button>
+        )}
       </div>
 
       {mode === 'verification' && (
-        <div className="space-y-4">
-          <div className="bg-emerald-50 border border-emerald-200 rounded-3xl p-5 flex items-center gap-3 text-emerald-900">
-            <ShieldCheck className="w-8 h-8 text-emerald-600 shrink-0" />
-            <div>
-              <h3 className="font-black text-sm">Verified EABAY Restaurant Merchant</h3>
-              <p className="text-xs text-emerald-700 font-medium">All essential licenses are active. You are cleared to process food orders across your country.</p>
+        <div className="space-y-5">
+          {/* Authentic Status Summary Card */}
+          <div
+            className={`rounded-3xl p-5 border flex items-start gap-3.5 ${
+              statusMeta.canonical === 'APPROVED'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : statusMeta.canonical === 'VERIFICATION_REQUIRED'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : statusMeta.canonical === 'REJECTED' || statusMeta.canonical === 'SUSPENDED'
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : 'bg-blue-50 border-blue-200 text-blue-900'
+            }`}
+          >
+            {statusMeta.canonical === 'APPROVED' ? (
+              <ShieldCheck className="w-7 h-7 text-emerald-600 shrink-0 mt-0.5" />
+            ) : statusMeta.canonical === 'VERIFICATION_REQUIRED' ? (
+              <AlertTriangle className="w-7 h-7 text-amber-600 shrink-0 mt-0.5" />
+            ) : statusMeta.canonical === 'REJECTED' || statusMeta.canonical === 'SUSPENDED' ? (
+              <XCircle className="w-7 h-7 text-rose-600 shrink-0 mt-0.5" />
+            ) : (
+              <Clock className="w-7 h-7 text-blue-600 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-black text-sm">{statusMeta.label}</h3>
+                {statusMeta.canonical === 'APPROVED' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-600 text-white rounded-full text-[10px] font-black uppercase">
+                    <CheckCircle2 className="w-3 h-3" /> Verified Badge Active
+                  </span>
+                )}
+              </div>
+              <p className="text-xs font-medium leading-relaxed opacity-90">
+                {statusMeta.canonical === 'APPROVED'
+                  ? `Your restaurant has been approved by an EABAY administrator${approvedAt ? ` on ${formatDateTimeLabel(approvedAt)}` : ''}. Your verified badge is visible on your profile and you can open your store to accept orders.`
+                  : statusMeta.canonical === 'VERIFICATION_REQUIRED'
+                    ? displayNote ||
+                      'An administrator requested additional information or clearer documents. Please upload the requested files below to continue your review.'
+                    : statusMeta.canonical === 'REJECTED'
+                      ? displayNote ||
+                        'Your application was not approved. Please review the reason, update your details or documents below, and resubmit for administrator review.'
+                      : statusMeta.canonical === 'SUSPENDED'
+                        ? displayNote || 'This restaurant is currently suspended pending compliance review.'
+                        : 'Your application is awaiting administrator review. Uploading documents does not automatically verify your business — an authorized EABAY administrator will verify your submission manually.'}
+              </p>
             </div>
           </div>
 
-          {docUploadMessage && (
-            <div className={`p-3 rounded-2xl border text-xs font-bold ${
-              docUploadMessage.isError
-                ? 'bg-rose-50 border-rose-200 text-rose-700'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-            }`}>
-              {docUploadMessage.text}
-            </div>
-          )}
-
-          <div className="grid gap-3">
-            {verificationDocs.map(doc => {
-              const storedDoc = (restaurant.verificationDocuments || []).find(
-                d => d.type === doc.key || d.type === doc.title
-              );
-              const isUploadingThis = uploadingDocKey === doc.key;
-              return (
-                <div key={doc.key} className="bg-white rounded-2xl border border-slate-100 p-4 flex items-center justify-between shadow-sm">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-600">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h4 className="font-black text-slate-900 text-xs">{doc.title}</h4>
-                      <span className="text-[11px] text-slate-400 font-medium">
-                        {storedDoc ? `${storedDoc.name} • Uploaded` : 'Updated on platform file'}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {storedDoc?.url && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => cloudStorageService.openOrDownloadProtectedFile(storedDoc.url!, storedDoc.name, false)}
-                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => cloudStorageService.openOrDownloadProtectedFile(storedDoc.url!, storedDoc.name, true)}
-                          className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-xs font-bold inline-flex items-center gap-1"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Download
-                        </button>
-                      </>
-                    )}
-                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-black flex items-center gap-1 ${
-                      storedDoc?.status === 'PENDING'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-emerald-100 text-emerald-800'
-                    }`}>
-                      <CheckCircle2 className="w-3 h-3" /> {storedDoc?.status === 'PENDING' ? 'In Review' : 'Approved'}
-                    </span>
-                    <label className="cursor-pointer px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1">
-                      {isUploadingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                      <span>{isUploadingThis ? 'Uploading...' : 'Replace'}</span>
-                      <input
-                        type="file"
-                        accept=".pdf,image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        disabled={Boolean(uploadingDocKey)}
-                        onChange={(e) => handleReplaceVerificationDoc(doc.key, doc.title, e)}
-                      />
-                    </label>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <VerificationCenter
+            businessId={restaurant.id}
+            businessName={restaurant.name}
+            businessType="RESTAURANT"
+            currentStatus={statusMeta.canonical === 'DRAFT' || statusMeta.canonical === 'PENDING_SUBMISSION' || statusMeta.canonical === 'PENDING_VERIFICATION' ? 'APPLICATION_RECEIVED' : statusMeta.canonical}
+            rejectionReason={displayNote}
+            approvedAt={approvedAt}
+            onStatusUpdate={(newStatus) => {
+              setLiveStatus(newStatus);
+              if (onUpdateRestaurant) {
+                onUpdateRestaurant({ status: newStatus as any });
+              }
+              if (user) {
+                setUser({ ...user, status: newStatus as any });
+              }
+            }}
+          />
         </div>
       )}
 

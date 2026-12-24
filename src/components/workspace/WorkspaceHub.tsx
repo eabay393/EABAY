@@ -18,6 +18,8 @@ import {
   CalendarEvent,
   WORKSPACE_SCOPES
 } from '../../lib/workspace/workspaceService';
+import { formatFirebaseAuthError } from '../../lib/authHelpers';
+import { isFirebaseConfigured } from '../../lib/firebase';
 
 interface WorkspaceHubProps {
   onBack?: () => void;
@@ -57,8 +59,12 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({ onBack, className = 
   }, []);
 
   const handleSignIn = async () => {
-    setIsAuthenticating(true);
     setErrorMsg(null);
+    if (!isFirebaseConfigured) {
+      setErrorMsg('Google Workspace sign-in is unavailable in local mode. Connect Firebase to enable Google sign-in.');
+      return;
+    }
+    setIsAuthenticating(true);
     try {
       const { user, accessToken } = await signInWithGoogleWorkspace();
       setIsSignedIn(true);
@@ -66,7 +72,7 @@ export const WorkspaceHub: React.FC<WorkspaceHubProps> = ({ onBack, className = 
       // Auto load tab data
       loadTabData(activeTab, accessToken);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to authenticate with Google Workspace');
+      setErrorMsg(formatFirebaseAuthError(err));
     } finally {
       setIsAuthenticating(false);
     }

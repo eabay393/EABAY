@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { Menu, Eye, Building, LogOut, CheckCircle2, ChevronRight, Bell, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { auth } from '../../lib/firebase';
-import { signOut } from 'firebase/auth';
+import { firebaseSignOutCompletely } from '../../lib/firebaseAuth';
 import { HotelSidebar, HotelSectionId } from '../../components/hotel/HotelSidebar';
 import { HotelOverview } from '../../components/hotel/HotelOverview';
 import { HotelRooms } from '../../components/hotel/HotelRooms';
@@ -14,6 +13,7 @@ import { HotelPropertyConfiguration } from '../../components/hotel/HotelProperty
 import { HotelAvailabilityManager } from '../../components/hotel/HotelAvailabilityManager';
 import { HotelSupportAndNotifications } from '../../components/hotel/HotelSupportAndNotifications';
 import { BusinessApprovalView } from './BusinessApprovalView';
+import { TrustBadge } from '../../components/common/TrustBadge';
 
 interface HotelDashboardProps {
   onPreviewPublic?: (hotelId: string) => void;
@@ -46,8 +46,12 @@ export const HotelDashboard: React.FC<HotelDashboardProps> = ({ onPreviewPublic 
   const [activeSection, setActiveSection] = useState<HotelSectionId>('overview');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // Strict isolation: find property belonging to logged in user, fallback to primary demo hotel
-  const currentHotel = hotels.find(h => h.ownerId === user?.uid) || hotels[0];
+  // Strict isolation: find only the property belonging to the signed-in user (never fall back to another hotel)
+  const currentHotel = hotels.find(
+    (h) =>
+      (user?.uid && h.ownerId === user.uid) ||
+      (user?.hotelId && h.id === user.hotelId)
+  );
 
   if (!currentHotel) {
     return (
@@ -82,7 +86,7 @@ export const HotelDashboard: React.FC<HotelDashboardProps> = ({ onPreviewPublic 
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      await firebaseSignOutCompletely();
       setUser(null);
     } catch (e) {
       console.error(e);
@@ -149,10 +153,17 @@ export const HotelDashboard: React.FC<HotelDashboardProps> = ({ onPreviewPublic 
             </button>
 
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-wider hidden sm:inline">
-                  Property Operations
+                  {currentHotel.name}
                 </span>
+                <TrustBadge
+                  type="HOTEL"
+                  status={currentHotel.status}
+                  isVerified={(currentHotel as any).isVerified}
+                  size="xs"
+                  showUnverified
+                />
                 <span className="text-xs font-bold text-slate-300 hidden sm:inline">/</span>
                 <span className="text-xs font-black text-slate-900 capitalize">
                   {activeSection.replace('-', ' ')}

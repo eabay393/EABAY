@@ -67,7 +67,7 @@ export const RestaurantFoodItems: React.FC<Props> = ({
       return;
     }
     setImageUrl(res.url);
-    setImageUploadSuccess(res.deduplicated ? 'Reused existing dish photo.' : 'Dish image uploaded to Supabase.');
+    setImageUploadSuccess(res.deduplicated ? 'Reused existing dish photo.' : 'Dish image uploaded.');
   };
 
   const filteredItems = menuItems.filter(item => {

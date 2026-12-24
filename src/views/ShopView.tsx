@@ -111,7 +111,7 @@ export const ShopView: React.FC = () => {
     }
 
     return list;
-  }, [products, activeCategory, searchQuery, inStockOnly, deliveryOnly, sortBy]);
+  }, [products, shops, activeCategory, searchQuery, inStockOnly, deliveryOnly, sortBy, currentLocation?.countryCode, activeCountryConfig?.currencyCode]);
 
   const handleOpenShopById = (shopId: string) => {
     const shop = shops.find(s => s.id === shopId);
@@ -254,6 +254,9 @@ export const ShopView: React.FC = () => {
                   <img
                     src={s.logoUrl || 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?q=80&w=100&auto=format&fit=crop'}
                     alt={s.name}
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?q=80&w=100&auto=format&fit=crop';
+                    }}
                     className="w-11 h-11 rounded-xl object-cover border border-slate-100 shrink-0"
                   />
                   <div className="overflow-hidden">

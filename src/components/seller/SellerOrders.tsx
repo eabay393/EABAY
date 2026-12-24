@@ -7,6 +7,8 @@ import {
 import { Order, OrderStatus } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
 import { confirmUserAction } from '../../lib/uiFeedback';
+import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
+import { MerchantDeliveryDispatchCard } from '../delivery/MerchantDeliveryDispatchCard';
 
 interface SellerOrdersProps {
   shopId: string;
@@ -383,6 +385,35 @@ export const SellerOrders: React.FC<SellerOrdersProps> = ({
                   <span>{currencySymbol}{(viewingOrder.totalAmount || viewingOrder.total || 0).toFixed(2)}</span>
                 </div>
               </div>
+
+              {/* Payment Proof & Delivery Partner Dispatch */}
+              {viewingOrder.paymentProofUrl && (
+                <ProtectedFilePreview
+                  fileUrl={viewingOrder.paymentProofUrl}
+                  filename={`Payment-Proof-${viewingOrder.orderNumber || viewingOrder.id}`}
+                  label="Customer Payment Proof"
+                  compact
+                />
+              )}
+
+              {viewingOrder.paymentReference && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs">
+                  <span className="font-bold text-amber-900">Payment Reference: </span>
+                  <span className="font-mono font-black text-slate-900">{viewingOrder.paymentReference}</span>
+                </div>
+              )}
+
+              {viewingOrder.status !== 'CANCELLED' && viewingOrder.status !== 'DELIVERED' && (
+                <MerchantDeliveryDispatchCard
+                  order={viewingOrder}
+                  source="SHOP"
+                  merchantId={shopId}
+                  merchantOwnerId={viewingOrder.merchantOwnerId || user?.uid || ''}
+                  merchantName={shopName}
+                  merchantPickupAddress={viewingOrder.deliveryAddress?.city || shopName}
+                  merchantWhatsapp={user?.phone || ''}
+                />
+              )}
 
             </div>
 

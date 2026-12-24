@@ -16,10 +16,12 @@ export class WhatsAppBusinessService {
   }
 
   /**
-   * Generates a direct WhatsApp link to place an order or message a restaurant/store
+   * Generates a direct WhatsApp link to place an order or message a restaurant/store.
+   * Never substitutes EABAY customer support as the merchant's WhatsApp number.
    */
   public getMerchantChatUrl(merchantName: string, merchantPhone?: string, itemsSummary?: string): string {
-    const phone = merchantPhone ? merchantPhone.replace(/\D/g, '') : this.fallbackNumber;
+    const phone = merchantPhone ? merchantPhone.replace(/\D/g, '') : '';
+    if (!phone || phone === this.fallbackNumber) return '';
     const text = `Hi ${merchantName}! 🛒\nI am ordering via EABAY (${this.defaultHandle}).\n${itemsSummary ? `Items:\n${itemsSummary}` : 'Please confirm your menu availability.'}`;
     return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
   }

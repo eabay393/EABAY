@@ -40,7 +40,7 @@ export const ProtectedFilePreview: React.FC<ProtectedFilePreviewProps> = ({
 
     (async () => {
       try {
-        // Prefer expiring Supabase signed URL for private documents
+        // Prefer expiring signed URL for private documents
         const signed = await cloudStorageService.getSignedUrl(fileUrl, 300);
         if (signed.success && signed.signedUrl && !cancelled) {
           setResolvedUrl(signed.signedUrl);
@@ -162,7 +162,7 @@ export const ProtectedFilePreview: React.FC<ProtectedFilePreviewProps> = ({
       )}
       {isSignedUrl && (
         <p className="text-[10px] font-semibold text-emerald-700 inline-flex items-center gap-1 justify-center">
-          <Lock className="w-3 h-3" /> Protected Supabase Signed URL (expires in 5m)
+          <Lock className="w-3 h-3" /> Private protected file (temporary secure link)
         </p>
       )}
       <div className="flex items-center justify-center gap-2">

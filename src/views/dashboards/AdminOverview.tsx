@@ -1,9 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Users, Store, ShoppingBag, Truck, Bed, Settings, Briefcase, Printer, 
   Package, DollarSign, TrendingUp, RefreshCcw, ShieldCheck, CheckCircle2, Clock, AlertCircle
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { collection, getDocs, limit, query } from '../../lib/firebase';
+import { db } from '../../lib/firebase';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 export const AdminOverview: React.FC = () => {
   const { 
@@ -22,6 +25,56 @@ export const AdminOverview: React.FC = () => {
   } = useAppStore();
 
   const currencySymbol = currentLocation?.countryCode === 'ZA' ? 'R' : currentLocation?.countryCode === 'GB' ? '£' : '$';
+  const [roleCounts, setRoleCounts] = useState({
+    customers: 0,
+    serviceProviders: 0,
+    printingPartners: 0,
+    riders: 0,
+    pendingVerifications: 0,
+  });
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const snap = await getDocs(query(collection(db, 'users'), limit(100)));
+        if (active) {
+          let customers = 0;
+          let serviceProviders = 0;
+          let printingPartners = 0;
+          let riders = 0;
+          snap.docs.forEach((d) => {
+            const role = String((d.data() as any).role || 'customer').toLowerCase();
+            if (role === 'customer') customers++;
+            else if (role === 'service' || role === 'service_provider') serviceProviders++;
+            else if (role === 'printing' || role === 'printer') printingPartners++;
+            else if (role === 'rider') riders++;
+          });
+          setRoleCounts((prev) => ({ ...prev, customers, serviceProviders, printingPartners, riders }));
+        }
+      } catch {
+        // Keep zero if admin not yet synced
+      }
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/admin/users/summary', { headers });
+        if (res.ok && active) {
+          const data = await res.json();
+          const v = data?.verifications || {};
+          const pending =
+            Number(v.UNDER_REVIEW || 0) +
+            Number(v.APPLICATION_RECEIVED || 0) +
+            Number(v.VERIFICATION_REQUIRED || 0);
+          setRoleCounts((prev) => ({ ...prev, pendingVerifications: pending }));
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Real Database Counts
   const safeRestaurants = restaurants || [];
@@ -80,17 +133,17 @@ export const AdminOverview: React.FC = () => {
   };
 
   const entityCounters = [
-    { label: 'Customers', count: 184, icon: Users, color: 'text-blue-600', bg: 'bg-blue-50' },
+    { label: 'Customers', count: roleCounts.customers, icon: Users, color: 'text-blue-600', bg: 'bg-blue-50' },
+    { label: 'Pending Reviews', count: roleCounts.pendingVerifications, icon: Clock, color: 'text-amber-600', bg: 'bg-amber-50' },
     { label: 'Restaurants', count: safeRestaurants.length, icon: Store, color: 'text-emerald-600', bg: 'bg-emerald-50' },
     { label: 'Sellers', count: marketplaceSellers.length, icon: ShoppingBag, color: 'text-purple-600', bg: 'bg-purple-50' },
     { label: 'Grocery Businesses', count: groceryBusinesses.length, icon: ShoppingBag, color: 'text-lime-600', bg: 'bg-lime-50' },
     { label: 'Hotels', count: safeHotels.length, icon: Bed, color: 'text-indigo-600', bg: 'bg-indigo-50' },
-    { label: 'Service Providers', count: 12, icon: Settings, color: 'text-amber-600', bg: 'bg-amber-50' },
-    { label: 'Printing Partners', count: 6, icon: Printer, color: 'text-cyan-600', bg: 'bg-cyan-50' },
-    { label: 'Riders', count: 28, icon: Truck, color: 'text-orange-600', bg: 'bg-orange-50' },
+    { label: 'Service Providers', count: roleCounts.serviceProviders, icon: Settings, color: 'text-amber-600', bg: 'bg-amber-50' },
+    { label: 'Printing Partners', count: roleCounts.printingPartners, icon: Printer, color: 'text-cyan-600', bg: 'bg-cyan-50' },
+    { label: 'Riders', count: roleCounts.riders, icon: Truck, color: 'text-orange-600', bg: 'bg-orange-50' },
     { label: 'Orders', count: safeOrders.length, icon: Package, color: 'text-violet-600', bg: 'bg-violet-50' },
     { label: 'Packages', count: safePackages.length, icon: Package, color: 'text-teal-600', bg: 'bg-teal-50' },
-    { label: 'Printing Orders', count: 15, icon: Printer, color: 'text-sky-600', bg: 'bg-sky-50' },
     { label: 'Bookings', count: safeBookings.length, icon: Bed, color: 'text-pink-600', bg: 'bg-pink-50' },
     { label: 'Payments', count: safePayments.length, icon: DollarSign, color: 'text-emerald-600', bg: 'bg-emerald-50' },
     { label: 'Refunds', count: safeRefunds.length, icon: RefreshCcw, color: 'text-red-600', bg: 'bg-red-50' },

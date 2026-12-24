@@ -21,22 +21,11 @@ import {
   DEMO_PACKAGES
 } from '../data';
 import { SUPPORTED_COUNTRIES } from '../data/countries';
-import { INITIAL_PAYMENT_PROVIDERS, INITIAL_PLATFORM_FEE_CONFIGS } from '../data/financeData';
 import { runReconciliationAudit } from '../utils/financeEngine';
 import { courierService } from '../lib/courier';
 import { notifyUser } from '../lib/uiFeedback';
-import { auth, db } from '../lib/firebase';
-import { deleteDoc, doc, setDoc } from 'firebase/firestore';
-
-function stripUndefinedFields<T extends Record<string, any>>(obj: T): Record<string, any> {
-  const clean: Record<string, any> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) {
-      clean[k] = v;
-    }
-  }
-  return clean;
-}
+import { auth, db, stripUndefinedFields } from '../lib/firebase';
+import { collection, deleteDoc, doc, getDocs, limit, query, setDoc, where } from '../lib/firebase';
 
 function isPersistableFirestoreId(id: string): boolean {
   return Boolean(id) && !id.startsWith('demo-') && /^[a-zA-Z0-9_:-]{1,128}$/.test(id);
@@ -126,9 +115,9 @@ interface AppState {
 
   // Restaurant System State
   restaurants: Restaurant[];
-  addRestaurant: (restaurant: Restaurant) => void;
-  updateRestaurant: (id: string, updates: Partial<Restaurant>) => void;
-  updateRestaurantStatus: (id: string, status: Restaurant['status']) => void;
+  addRestaurant: (restaurant: Restaurant, opts?: { skipRemoteWrite?: boolean }) => void;
+  updateRestaurant: (id: string, updates: Partial<Restaurant>, opts?: { skipRemoteWrite?: boolean }) => void;
+  updateRestaurantStatus: (id: string, status: Restaurant['status'], opts?: { skipRemoteWrite?: boolean; reviewedAt?: number }) => void;
   deleteRestaurant: (id: string) => void;
 
   menuCategories: MenuCategory[];
@@ -155,9 +144,9 @@ interface AppState {
 
   // P12 Marketplace & Shops State
   shops: Shop[];
-  addShop: (shop: Shop) => void;
-  updateShop: (id: string, updates: Partial<Shop>) => void;
-  updateShopStatus: (id: string, status: SellerStatus) => void;
+  addShop: (shop: Shop, opts?: { skipRemoteWrite?: boolean }) => void;
+  updateShop: (id: string, updates: Partial<Shop>, opts?: { skipRemoteWrite?: boolean }) => void;
+  updateShopStatus: (id: string, status: SellerStatus, opts?: { skipRemoteWrite?: boolean; reviewedAt?: number }) => void;
   uploadVerificationDocument: (shopId: string, doc: ShopVerificationDoc) => void;
   deleteShop: (id: string) => void;
 
@@ -167,6 +156,9 @@ interface AppState {
   deleteProduct: (id: string) => void;
   updateProductStock: (id: string, stock: number) => void;
   updateProductStatus: (id: string, status: ProductStatus) => void;
+  catalogSyncing: boolean;
+  lastCatalogSyncAt: number | null;
+  syncCatalogFromFirestore: (force?: boolean) => Promise<void>;
 
   productCategories: ProductCategory[];
   addProductCategory: (category: ProductCategory) => void;
@@ -192,7 +184,7 @@ interface AppState {
 
   // Orders State
   orders: Order[];
-  addOrder: (order: Order) => void;
+  addOrder: (order: Order, opts?: { skipRemoteWrite?: boolean }) => void;
   upsertServerOrders: (serverOrders: Order[]) => void;
   updateOrderStatus: (id: string, status: OrderStatus, cancellationReason?: string, cancelledBy?: 'CUSTOMER' | 'RESTAURANT' | 'RIDER' | 'SYSTEM') => void;
   updateOrderPaymentStatus: (id: string, paymentStatus: Order['paymentStatus'], rejectionReason?: string) => void;
@@ -210,7 +202,7 @@ interface AppState {
   selectedHotelId: string | null;
   setSelectedHotelId: (id: string | null) => void;
   addHotel: (hotel: Hotel) => void;
-  updateHotel: (id: string, hotel: Partial<Hotel>) => void;
+  updateHotel: (id: string, hotel: Partial<Hotel>, opts?: { skipRemoteWrite?: boolean }) => void;
 
   rooms: Room[];
   addRoom: (room: Room) => void;
@@ -758,24 +750,65 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Restaurants
   restaurants: DEMO_RESTAURANTS,
-  addRestaurant: (restaurant) => {
-    set((state) => ({ restaurants: [restaurant, ...state.restaurants] }));
-    if (auth.currentUser && isPersistableFirestoreId(restaurant.id)) {
+  addRestaurant: (restaurant, opts) => {
+    set((state) => {
+      const exists = state.restaurants.some(r => r.id === restaurant.id);
+      return {
+        restaurants: exists
+          ? state.restaurants.map(r => r.id === restaurant.id ? { ...r, ...restaurant } : r)
+          : [restaurant, ...state.restaurants]
+      };
+    });
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(restaurant.id)) {
       setDoc(doc(db, 'restaurants', restaurant.id), stripUndefinedFields({ ...restaurant, ownerId: restaurant.ownerId || auth.currentUser.uid }), { merge: true }).catch(() => {});
     }
   },
-  updateRestaurant: (id, updates) => {
+  updateRestaurant: (id, updates, opts) => {
     set((state) => ({
       restaurants: state.restaurants.map(r => r.id === id ? { ...r, ...updates } : r)
     }));
-    if (auth.currentUser && isPersistableFirestoreId(id)) {
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(id)) {
       const { createdAt: _omitCreated, ownerId: _omitOwner, ...safeUpdates } = updates as any;
       setDoc(doc(db, 'restaurants', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
     }
   },
-  updateRestaurantStatus: (id, status) => set((state) => ({
-    restaurants: state.restaurants.map(r => r.id === id ? { ...r, status, isOpen: status === 'APPROVED' ? r.isOpen : false } : r)
-  })),
+  updateRestaurantStatus: (id, status, opts) => {
+    const isApproved = status === 'APPROVED';
+    const reviewedAt = opts?.reviewedAt || Date.now();
+    set((state) => ({
+      restaurants: state.restaurants.map(r =>
+        r.id === id
+          ? {
+              ...r,
+              status,
+              verificationStatus: status,
+              isVerified: isApproved,
+              isOpen: isApproved ? r.isOpen : false,
+              isPublished: isApproved,
+              reviewedAt,
+              ...(isApproved ? { approvedAt: reviewedAt } : {}),
+            } as any
+          : r
+      )
+    }));
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(id)) {
+      setDoc(
+        doc(db, 'restaurants', id),
+        {
+          status,
+          verificationStatus: status,
+          isVerified: isApproved,
+          isPublished: isApproved,
+          reviewedAt,
+          ...(isApproved ? { approvedAt: reviewedAt } : { isOpen: false }),
+          updatedAt: reviewedAt,
+        },
+        { merge: true }
+      ).catch((err) => {
+        console.warn('Could not update restaurant status in Firestore:', err);
+      });
+    }
+  },
   deleteRestaurant: (id) => set((state) => ({
     restaurants: state.restaurants.filter(r => r.id !== id)
   })),
@@ -881,40 +914,104 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // P12 Marketplace & Shops
   shops: DEMO_SHOPS,
-  addShop: (shop) => {
-    set((state) => ({ shops: [shop, ...state.shops] }));
-    if (auth.currentUser && isPersistableFirestoreId(shop.id)) {
-      setDoc(doc(db, 'shops', shop.id), stripUndefinedFields({ ...shop, ownerId: shop.ownerId || auth.currentUser.uid }), { merge: true }).catch(() => {});
+  addShop: (shop, opts) => {
+    set((state) => {
+      const exists = state.shops.some(s => s.id === shop.id);
+      return {
+        shops: exists
+          ? state.shops.map(s => s.id === shop.id ? { ...s, ...shop } : s)
+          : [shop, ...state.shops]
+      };
+    });
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(shop.id)) {
+      setDoc(doc(db, 'shops', shop.id), stripUndefinedFields({ ...shop, ownerId: shop.ownerId || auth.currentUser.uid }), { merge: true }).catch((err) => {
+        console.warn('Could not save store to database:', err);
+      });
     }
   },
-  updateShop: (id, updates) => {
+  updateShop: (id, updates, opts) => {
     set((state) => ({
       shops: state.shops.map(s => s.id === id ? { ...s, ...updates } : s)
     }));
-    if (auth.currentUser && isPersistableFirestoreId(id)) {
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(id)) {
       const { createdAt: _omitCreated, ownerId: _omitOwner, ...safeUpdates } = updates as any;
-      setDoc(doc(db, 'shops', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+      setDoc(doc(db, 'shops', id), stripUndefinedFields({ ...safeUpdates, updatedAt: Date.now() }), { merge: true }).catch((err) => {
+        console.warn('Could not update store in database:', err);
+      });
     }
   },
-  updateShopStatus: (id, status) => set((state) => ({
-    shops: state.shops.map(s => s.id === id ? { ...s, status } : s)
-  })),
-  uploadVerificationDocument: (shopId, doc) => set((state) => ({
-    shops: state.shops.map(s => s.id === shopId ? {
-      ...s,
-      verificationDocuments: [...(s.verificationDocuments || []), doc]
-    } : s)
-  })),
+  updateShopStatus: (id, status, opts) => {
+    const isApproved = status === 'APPROVED';
+    const reviewedAt = opts?.reviewedAt || Date.now();
+    set((state) => ({
+      shops: state.shops.map(s =>
+        s.id === id
+          ? {
+              ...s,
+              status,
+              verificationStatus: status,
+              isVerified: isApproved,
+              isOpen: isApproved ? s.isOpen : false,
+              isPublished: isApproved,
+              reviewedAt,
+              ...(isApproved ? { approvedAt: reviewedAt } : {}),
+            } as any
+          : s
+      )
+    }));
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(id)) {
+      setDoc(
+        doc(db, 'shops', id),
+        {
+          status,
+          verificationStatus: status,
+          isVerified: isApproved,
+          isPublished: isApproved,
+          reviewedAt,
+          ...(isApproved ? { approvedAt: reviewedAt } : { isOpen: false }),
+          updatedAt: reviewedAt,
+        },
+        { merge: true }
+      ).catch((err) => {
+        console.warn('Could not update store status:', err);
+      });
+    }
+  },
+  uploadVerificationDocument: (shopId, verificationDoc) => {
+    set((state) => ({
+      shops: state.shops.map(s => s.id === shopId ? {
+        ...s,
+        verificationDocuments: [...(s.verificationDocuments || []), verificationDoc]
+      } : s)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(shopId)) {
+      const shop = get().shops.find(s => s.id === shopId);
+      if (shop) {
+        setDoc(doc(db, 'shops', shopId), { verificationDocuments: shop.verificationDocuments || [], updatedAt: Date.now() }, { merge: true }).catch((err) => {
+          console.warn('Could not save verification documents on shop record:', err);
+        });
+      }
+    }
+  },
   deleteShop: (id) => set((state) => ({
     shops: state.shops.filter(s => s.id !== id)
   })),
 
   products: DEMO_PRODUCTS,
   addProduct: (product) => {
-    set((state) => ({ products: [product, ...state.products] }));
+    set((state) => {
+      const exists = state.products.some(p => p.id === product.id);
+      return {
+        products: exists
+          ? state.products.map(p => p.id === product.id ? { ...p, ...product } : p)
+          : [product, ...state.products]
+      };
+    });
     if (auth.currentUser && isPersistableFirestoreId(product.id) && isPersistableFirestoreId(product.shopId)) {
       const uid = auth.currentUser.uid;
-      setDoc(doc(db, 'products', product.id), stripUndefinedFields({ ...product, sellerId: uid, ownerId: uid }), { merge: true }).catch(() => {});
+      setDoc(doc(db, 'products', product.id), stripUndefinedFields({ ...product, sellerId: uid, ownerId: uid }), { merge: true }).catch((err) => {
+        console.warn('Could not save product to database:', err);
+      });
     }
   },
   updateProduct: (id, updates) => {
@@ -923,7 +1020,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     if (auth.currentUser && isPersistableFirestoreId(id)) {
       const { createdAt: _omitCreated, shopId: _omitShop, sellerId: _omitSeller, ownerId: _omitOwner, ...safeUpdates } = updates as any;
-      setDoc(doc(db, 'products', id), stripUndefinedFields(safeUpdates), { merge: true }).catch(() => {});
+      setDoc(doc(db, 'products', id), stripUndefinedFields({ ...safeUpdates, updatedAt: Date.now() }), { merge: true }).catch((err) => {
+        console.warn('Could not update product in database:', err);
+      });
     }
   },
   deleteProduct: (id) => {
@@ -931,27 +1030,171 @@ export const useAppStore = create<AppState>((set, get) => ({
       products: state.products.filter(p => p.id !== id)
     }));
     if (auth.currentUser && isPersistableFirestoreId(id)) {
-      deleteDoc(doc(db, 'products', id)).catch(() => {});
+      deleteDoc(doc(db, 'products', id)).catch((err) => {
+        console.warn('Could not delete product from database:', err);
+      });
     }
   },
-  updateProductStock: (id, stock) => set((state) => ({
-    products: state.products.map(p => {
-      if (p.id === id) {
-        const clampedStock = Math.max(0, stock);
-        const status: ProductStatus = clampedStock === 0 ? 'OUT_OF_STOCK' : (p.status === 'OUT_OF_STOCK' ? 'PUBLISHED' : p.status);
-        return {
-          ...p,
-          stockQuantity: clampedStock,
-          status,
-          updatedAt: Date.now()
-        };
+  updateProductStock: (id, stock) => {
+    let nextStatus: ProductStatus | null = null;
+    const clampedStock = Math.max(0, stock);
+    const now = Date.now();
+    set((state) => ({
+      products: state.products.map(p => {
+        if (p.id === id) {
+          const status: ProductStatus = clampedStock === 0 ? 'OUT_OF_STOCK' : (p.status === 'OUT_OF_STOCK' ? 'PUBLISHED' : p.status);
+          nextStatus = status;
+          return {
+            ...p,
+            stockQuantity: clampedStock,
+            status,
+            updatedAt: now
+          };
+        }
+        return p;
+      })
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id) && nextStatus) {
+      setDoc(doc(db, 'products', id), { stockQuantity: clampedStock, status: nextStatus, updatedAt: now }, { merge: true }).catch(() => {});
+    }
+  },
+  updateProductStatus: (id, status) => {
+    const now = Date.now();
+    set((state) => ({
+      products: state.products.map(p => p.id === id ? { ...p, status, updatedAt: now } : p)
+    }));
+    if (auth.currentUser && isPersistableFirestoreId(id)) {
+      setDoc(doc(db, 'products', id), { status, updatedAt: now }, { merge: true }).catch(() => {});
+    }
+  },
+  catalogSyncing: false,
+  lastCatalogSyncAt: null,
+  syncCatalogFromFirestore: async (force = false) => {
+    const stateNow = get();
+    if (stateNow.catalogSyncing) return;
+    if (!force && stateNow.lastCatalogSyncAt && Date.now() - stateNow.lastCatalogSyncAt < 60_000) {
+      return;
+    }
+
+    const mergeById = <T extends { id: string }>(base: T[], remote: T[]): T[] => {
+      const map = new Map<string, T>();
+      for (const item of base) {
+        if (item?.id) map.set(item.id, item);
       }
-      return p;
-    })
-  })),
-  updateProductStatus: (id, status) => set((state) => ({
-    products: state.products.map(p => p.id === id ? { ...p, status, updatedAt: Date.now() } : p)
-  })),
+      for (const item of remote) {
+        if (!item?.id) continue;
+        const existing = map.get(item.id) as any;
+        const incoming = item as any;
+        if (!existing) {
+          map.set(item.id, item);
+          continue;
+        }
+        const merged: any = { ...existing, ...incoming };
+        const localRev = Number(existing?.reviewedAt) || 0;
+        const remoteRev = Number(incoming?.reviewedAt) || 0;
+        // Never allow an older remote snapshot to revert a strictly newer local verification decision.
+        if (localRev > remoteRev && localRev > 0 && existing?.status) {
+          for (const field of [
+            'status',
+            'verificationStatus',
+            'isVerified',
+            'isPublished',
+            'approvedAt',
+            'reviewedAt',
+            'reviewedBy',
+            'reviewedByName',
+            'rejectionReason',
+          ]) {
+            if (existing[field] !== undefined) {
+              merged[field] = existing[field];
+            }
+          }
+        }
+        map.set(item.id, merged as T);
+      }
+      const seen = new Set<string>();
+      const merged: T[] = [];
+      for (const r of remote) {
+        if (!r?.id || seen.has(r.id)) continue;
+        seen.add(r.id);
+        merged.push(map.get(r.id)!);
+      }
+      for (const b of base) {
+        if (!b?.id || seen.has(b.id)) continue;
+        seen.add(b.id);
+        merged.push(map.get(b.id)!);
+      }
+      return merged;
+    };
+
+    set({ catalogSyncing: true });
+    try {
+      const uid = auth.currentUser?.uid || null;
+      const [shopsSnap, productsSnap, restaurantsSnap, menuItemsSnap, hotelsSnap, roomsSnap, hotelBookingsSnap, ordersSnap, merchantOrdersSnap] = await Promise.all([
+        getDocs(query(collection(db, 'shops'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'products'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'restaurants'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'menuItems'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'hotels'), limit(100))).catch(() => null),
+        getDocs(query(collection(db, 'rooms'), limit(100))).catch(() => null),
+        uid
+          ? getDocs(query(collection(db, 'hotelBookings'), where('customerId', '==', uid), limit(100))).catch(() => null)
+          : Promise.resolve(null),
+        uid
+          ? getDocs(query(collection(db, 'orders'), where('customerId', '==', uid), limit(100))).catch(() => null)
+          : Promise.resolve(null),
+        uid
+          ? getDocs(query(collection(db, 'orders'), where('merchantOwnerId', '==', uid), limit(100))).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      set((state) => {
+        const next: Partial<AppState> = { catalogSyncing: false, lastCatalogSyncAt: Date.now() };
+        if (shopsSnap && !shopsSnap.empty) {
+          const remoteShops = shopsSnap.docs.map((d: any) => ({ ...(d.data() as Shop), id: d.id }));
+          next.shops = mergeById(state.shops, remoteShops);
+        }
+        if (productsSnap && !productsSnap.empty) {
+          const remoteProducts = productsSnap.docs.map((d: any) => ({ ...(d.data() as Product), id: d.id }));
+          next.products = mergeById(state.products, remoteProducts);
+        }
+        if (restaurantsSnap && !restaurantsSnap.empty) {
+          const remoteRestaurants = restaurantsSnap.docs.map((d: any) => ({ ...(d.data() as Restaurant), id: d.id }));
+          next.restaurants = mergeById(state.restaurants, remoteRestaurants);
+        }
+        if (menuItemsSnap && !menuItemsSnap.empty) {
+          const remoteMenuItems = menuItemsSnap.docs.map((d: any) => ({ ...(d.data() as MenuItem), id: d.id }));
+          next.menuItems = mergeById(state.menuItems, remoteMenuItems);
+        }
+        if (hotelsSnap && !hotelsSnap.empty) {
+          const remoteHotels = hotelsSnap.docs.map((d: any) => ({ ...(d.data() as Hotel), id: d.id }));
+          next.hotels = mergeById(state.hotels, remoteHotels);
+        }
+        if (roomsSnap && !roomsSnap.empty) {
+          const remoteRooms = roomsSnap.docs.map((d: any) => ({ ...(d.data() as Room), id: d.id }));
+          next.rooms = mergeById(state.rooms, remoteRooms);
+        }
+        if (hotelBookingsSnap && !hotelBookingsSnap.empty) {
+          const remoteBookings = hotelBookingsSnap.docs.map((d: any) => ({ ...(d.data() as HotelBooking), id: d.id }));
+          next.hotelBookings = mergeById(state.hotelBookings, remoteBookings);
+        }
+        const combinedRemoteOrders: Order[] = [];
+        if (ordersSnap && !ordersSnap.empty) {
+          combinedRemoteOrders.push(...ordersSnap.docs.map((d: any) => ({ ...(d.data() as Order), id: d.id })));
+        }
+        if (merchantOrdersSnap && !merchantOrdersSnap.empty) {
+          combinedRemoteOrders.push(...merchantOrdersSnap.docs.map((d: any) => ({ ...(d.data() as Order), id: d.id })));
+        }
+        if (combinedRemoteOrders.length > 0) {
+          next.orders = mergeById(state.orders, combinedRemoteOrders).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        }
+        return next;
+      });
+    } catch (err) {
+      set({ catalogSyncing: false });
+      console.warn('Could not sync catalog from database:', err);
+    }
+  },
 
   productCategories: DEMO_PRODUCT_CATEGORIES,
   addProductCategory: (category) => set((state) => ({ productCategories: [...state.productCategories, category] })),
@@ -1015,7 +1258,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Orders State
   orders: DEMO_ORDERS,
-  addOrder: (order) => set((state) => {
+  addOrder: (order, opts) => set((state) => {
     const isPaid = order.paymentStatus === 'PAID';
     const isSubmitted = order.paymentStatus === 'PAYMENT_SUBMITTED' || isPaid;
     const paymentStatus: FinancePaymentStatus = isPaid ? 'PAYMENT_VERIFIED' : (isSubmitted ? 'PAYMENT_SUBMITTED' : 'PAYMENT_REQUIRED');
@@ -1095,10 +1338,33 @@ export const useAppStore = create<AppState>((set, get) => ({
       ];
     }
 
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(order.id)) {
+      setDoc(
+        doc(db, 'orders', order.id),
+        stripUndefinedFields({ ...order, customerId: order.customerId || auth.currentUser.uid }),
+        { merge: true }
+      ).catch(() => {});
+    }
+
+    const dedupedOrders = [
+      order,
+      ...state.orders.filter((o) => o.id !== order.id),
+    ];
+    const dedupedPayments = [
+      newPayment,
+      ...state.paymentRecords.filter((p) => p.id !== newPayment.id),
+    ];
+    const ledgerSeen = new Set<string>();
+    const dedupedLedgers = newLedgers.filter((l) => {
+      if (ledgerSeen.has(l.id)) return false;
+      ledgerSeen.add(l.id);
+      return true;
+    });
+
     return {
-      orders: [order, ...state.orders],
-      paymentRecords: [newPayment, ...state.paymentRecords],
-      ledgerEntries: newLedgers
+      orders: dedupedOrders,
+      paymentRecords: dedupedPayments,
+      ledgerEntries: dedupedLedgers
     };
   }),
   upsertServerOrders: (serverOrders) => set((state) => {
@@ -1138,15 +1404,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       details: `Order status updated to ${status}${cancellationReason ? ` (Reason: ${cancellationReason})` : ''}`,
       timestamp: Date.now()
     };
+    const patch = {
+      status,
+      ...(isCancelling ? {
+        cancellationReason: cancellationReason || 'Order cancelled by merchant or customer request',
+        cancelledBy: cancelledBy || 'SYSTEM',
+        cancelledAt: Date.now()
+      } : {})
+    };
+    setDoc(doc(db, 'orders', id), stripUndefinedFields(patch), { merge: true }).catch(() => {});
     return {
       orders: state.orders.map(o => o.id === id ? { 
         ...o, 
-        status,
-        ...(isCancelling ? {
-          cancellationReason: cancellationReason || o.cancellationReason || 'Order cancelled by merchant or customer request',
-          cancelledBy: cancelledBy || o.cancelledBy || 'SYSTEM',
-          cancelledAt: Date.now()
-        } : {})
+        ...patch
       } : o),
       auditLogs: [newLog, ...state.auditLogs]
     };
@@ -1331,74 +1601,124 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedHotelId: null,
   setSelectedHotelId: (id) => set({ selectedHotelId: id }),
   addHotel: (hotel) => set((state) => ({ hotels: [hotel, ...state.hotels] })),
-  updateHotel: (id, updated) => set((state) => ({
-    hotels: state.hotels.map(h => h.id === id ? { ...h, ...updated } : h)
-  })),
+  updateHotel: (id, updated, opts) => {
+    set((state) => ({
+      hotels: state.hotels.map(h => h.id === id ? { ...h, ...updated } : h)
+    }));
+    if (!opts?.skipRemoteWrite && auth.currentUser && isPersistableFirestoreId(id)) {
+      setDoc(doc(db, 'hotels', id), stripUndefinedFields({ ...updated, id, updatedAt: Date.now() }), { merge: true }).catch((err) => {
+        console.warn('Could not update hotel in Firestore:', err);
+      });
+    }
+  },
 
   rooms: DEMO_ROOMS,
-  addRoom: (room) => set((state) => ({ rooms: [room, ...state.rooms] })),
-  updateRoom: (id, updated) => set((state) => ({
-    rooms: state.rooms.map(r => r.id === id ? { ...r, ...updated } : r)
-  })),
-  deleteRoom: (id) => set((state) => ({
-    rooms: state.rooms.filter(r => r.id !== id)
-  })),
-  toggleRoomBlockedDate: (roomId, date) => set((state) => ({
-    rooms: state.rooms.map(r => {
-      if (r.id !== roomId) return r;
-      const currentBlocked = r.blockedDates || [];
-      const exists = currentBlocked.includes(date);
-      const updatedBlocked = exists
-        ? currentBlocked.filter(d => d !== date)
-        : [...currentBlocked, date].sort();
-      return { ...r, blockedDates: updatedBlocked };
-    })
-  })),
+  addRoom: (room) => {
+    set((state) => ({ rooms: [room, ...state.rooms] }));
+    setDoc(doc(db, 'rooms', room.id), stripUndefinedFields({ ...room }), { merge: true }).catch(() => {});
+  },
+  updateRoom: (id, updated) => {
+    set((state) => ({
+      rooms: state.rooms.map(r => r.id === id ? { ...r, ...updated } : r)
+    }));
+    const current = get().rooms.find(r => r.id === id);
+    if (current) {
+      setDoc(doc(db, 'rooms', id), stripUndefinedFields({ ...current }), { merge: true }).catch(() => {});
+    }
+  },
+  deleteRoom: (id) => {
+    set((state) => ({
+      rooms: state.rooms.filter(r => r.id !== id)
+    }));
+    deleteDoc(doc(db, 'rooms', id)).catch(() => {});
+  },
+  toggleRoomBlockedDate: (roomId, date) => {
+    let nextRoom: Room | undefined;
+    set((state) => ({
+      rooms: state.rooms.map(r => {
+        if (r.id !== roomId) return r;
+        const currentBlocked = r.blockedDates || [];
+        const exists = currentBlocked.includes(date);
+        const updatedBlocked = exists
+          ? currentBlocked.filter(d => d !== date)
+          : [...currentBlocked, date].sort();
+        nextRoom = { ...r, blockedDates: updatedBlocked };
+        return nextRoom;
+      })
+    }));
+    if (nextRoom) {
+      setDoc(doc(db, 'rooms', roomId), stripUndefinedFields({ ...nextRoom }), { merge: true }).catch(() => {});
+    }
+  },
 
   hotelBookings: DEMO_HOTEL_BOOKINGS,
-  addHotelBooking: (booking) => set((state) => {
-    const auditLog: AuditLog = {
-      id: `AL-${Date.now()}`,
-      action: 'ADD_ITEM',
-      entityId: booking.id,
-      entityType: 'HOTEL',
-      performedBy: booking.customerId,
-      performedByName: booking.customerName || 'Customer',
-      details: `New hotel booking ${booking.id} created for ${booking.hotelName}. Status: ${booking.status}.`,
-      timestamp: Date.now()
-    };
-    return {
-      hotelBookings: [booking, ...state.hotelBookings],
-      auditLogs: [auditLog, ...state.auditLogs]
-    };
-  }),
-
-  updateHotelBookingStatus: (id, status, reason) => set((state) => ({
-    hotelBookings: state.hotelBookings.map(b => {
-      if (b.id !== id) return b;
-      return {
-        ...b,
-        status,
-        rejectionReason: reason || b.rejectionReason,
-        updatedAt: Date.now()
+  addHotelBooking: (booking) => {
+    set((state) => {
+      const auditLog: AuditLog = {
+        id: `AL-${Date.now()}`,
+        action: 'ADD_ITEM',
+        entityId: booking.id,
+        entityType: 'HOTEL',
+        performedBy: booking.customerId,
+        performedByName: booking.customerName || 'Customer',
+        details: `New hotel booking ${booking.id} created for ${booking.hotelName}. Status: ${booking.status}.`,
+        timestamp: Date.now()
       };
-    })
-  })),
-
-  updateHotelBookingPayment: (id, paymentStatus, reference) => set((state) => ({
-    hotelBookings: state.hotelBookings.map(b => {
-      if (b.id !== id) return b;
       return {
-        ...b,
-        paymentStatus,
-        paymentReference: reference || b.paymentReference,
-        updatedAt: Date.now()
+        hotelBookings: [booking, ...state.hotelBookings],
+        auditLogs: [auditLog, ...state.auditLogs]
       };
-    })
-  })),
+    });
+    if (auth.currentUser && isPersistableFirestoreId(booking.id)) {
+      setDoc(
+        doc(db, 'hotelBookings', booking.id),
+        stripUndefinedFields({ ...booking, customerId: booking.customerId || auth.currentUser.uid }),
+        { merge: true }
+      ).catch(() => {});
+    }
+  },
+
+  updateHotelBookingStatus: (id, status, reason) => {
+    let nextBooking: HotelBooking | undefined;
+    set((state) => ({
+      hotelBookings: state.hotelBookings.map(b => {
+        if (b.id !== id) return b;
+        nextBooking = {
+          ...b,
+          status,
+          rejectionReason: reason || b.rejectionReason,
+          updatedAt: Date.now()
+        };
+        return nextBooking;
+      })
+    }));
+    if (nextBooking) {
+      setDoc(doc(db, 'hotelBookings', id), stripUndefinedFields({ ...nextBooking }), { merge: true }).catch(() => {});
+    }
+  },
+
+  updateHotelBookingPayment: (id, paymentStatus, reference) => {
+    let nextBooking: HotelBooking | undefined;
+    set((state) => ({
+      hotelBookings: state.hotelBookings.map(b => {
+        if (b.id !== id) return b;
+        nextBooking = {
+          ...b,
+          paymentStatus,
+          paymentReference: reference || b.paymentReference,
+          updatedAt: Date.now()
+        };
+        return nextBooking;
+      })
+    }));
+    if (nextBooking) {
+      setDoc(doc(db, 'hotelBookings', id), stripUndefinedFields({ ...nextBooking }), { merge: true }).catch(() => {});
+    }
+  },
 
   cancelHotelBooking: (id, reason, cancelledBy = 'CUSTOMER') => {
     let success = false;
+    let nextBooking: HotelBooking | undefined;
     set((state) => {
       const target = state.hotelBookings.find(b => b.id === id);
       if (!target || target.status === 'CANCELLED' || target.status === 'CHECKED_OUT') {
@@ -1407,7 +1727,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       success = true;
       const updatedBookings = state.hotelBookings.map(b => {
         if (b.id !== id) return b;
-        return {
+        nextBooking = {
           ...b,
           status: 'CANCELLED' as HotelBookingStatus,
           cancellationReason: reason,
@@ -1416,9 +1736,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           paymentStatus: b.paymentStatus === 'PAYMENT_VERIFIED' ? ('REFUNDED' as HotelPaymentStatus) : b.paymentStatus,
           updatedAt: Date.now()
         };
+        return nextBooking;
       });
       return { hotelBookings: updatedBookings };
     });
+    if (nextBooking) {
+      setDoc(doc(db, 'hotelBookings', id), stripUndefinedFields({ ...nextBooking }), { merge: true }).catch(() => {});
+    }
     return success;
   },
 
@@ -1486,9 +1810,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   // Hotel Search Defaults
   hotelSearchDestination: '',
   setHotelSearchDestination: (dest) => set({ hotelSearchDestination: dest }),
-  hotelCheckIn: '2026-10-15',
+  hotelCheckIn: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
   setHotelCheckIn: (date) => set({ hotelCheckIn: date }),
-  hotelCheckOut: '2026-10-18',
+  hotelCheckOut: new Date(Date.now() + 10 * 86400000).toISOString().split('T')[0],
   setHotelCheckOut: (date) => set({ hotelCheckOut: date }),
   hotelGuests: { adults: 2, children: 0 },
   setHotelGuests: (guests) => set({ hotelGuests: guests }),
@@ -1718,7 +2042,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
   }),
 
-  paymentProviders: INITIAL_PAYMENT_PROVIDERS,
+  paymentProviders: [],
   updatePaymentProvider: (id, updates) => set((state) => {
     const newLog: AuditLog = {
       id: `AL-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
@@ -2022,7 +2346,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
   }),
 
-  platformFeeConfigs: INITIAL_PLATFORM_FEE_CONFIGS,
+  platformFeeConfigs: [],
   updatePlatformFeeConfig: (id, updates) => set((state) => {
     const newLog: AuditLog = {
       id: `AL-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,

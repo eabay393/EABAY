@@ -43,8 +43,9 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
   const [step, setStep] = useState<1 | 2 | 3>(1); // 1: Details & Pricing, 2: Payment, 3: Voucher
 
   // Dates & Guests
-  const [checkIn, setCheckIn] = useState(initialCheckIn || '2026-10-15');
-  const [checkOut, setCheckOut] = useState(initialCheckOut || '2026-10-18');
+  const defaultDatePlus = (days: number) => new Date(Date.now() + days * 86400000).toISOString().split('T')[0];
+  const [checkIn, setCheckIn] = useState(() => initialCheckIn || defaultDatePlus(7));
+  const [checkOut, setCheckOut] = useState(() => initialCheckOut || defaultDatePlus(10));
   const [adults, setAdults] = useState(initialGuests?.adults || 2);
   const [children, setChildren] = useState(initialGuests?.children || 0);
 
@@ -55,6 +56,7 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
   const [arrivalTime, setArrivalTime] = useState('14:00 - 15:00');
   const [specialRequests, setSpecialRequests] = useState('');
   const [acceptPolicy, setAcceptPolicy] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
 
   // Coupon / Promotion
   const [couponCode, setCouponCode] = useState('');
@@ -97,9 +99,10 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
     if (!availability.available) return;
     if (nights <= 0) return;
     if (!acceptPolicy) {
-      alert('Please agree to the hotel cancellation policy and house rules to continue.');
+      setPolicyError('Please agree to the hotel cancellation policy and house rules to continue.');
       return;
     }
+    setPolicyError(null);
     setStep(2);
   };
 
@@ -371,13 +374,19 @@ export const HotelBookingModal: React.FC<HotelBookingModalProps> = ({
                     id="policyAccept"
                     required
                     checked={acceptPolicy}
-                    onChange={(e) => setAcceptPolicy(e.target.checked)}
+                    onChange={(e) => {
+                      setAcceptPolicy(e.target.checked);
+                      if (e.target.checked) setPolicyError(null);
+                    }}
                     className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 mt-0.5"
                   />
                   <label htmlFor="policyAccept" className="font-bold text-slate-800 leading-tight">
                     I agree to the property cancellation policy, house rules, and guest terms.
                   </label>
                 </div>
+                {policyError && (
+                  <p className="text-xs font-bold text-rose-700 pt-1">{policyError}</p>
+                )}
               </div>
 
               {/* Submit Step 1 */}

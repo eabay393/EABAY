@@ -6,10 +6,34 @@ import {
 import { notificationService } from '../../lib/notifications/notificationService';
 import { NotificationType, UserRole } from '../../types';
 
+import { getAuthHeaders } from '../../lib/authHeaders';
+
 export const AdminNotificationsPanel: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'broadcast' | 'providers' | 'logs'>('broadcast');
+  const [activeTab, setActiveTab] = useState<'alerts' | 'broadcast' | 'providers' | 'logs'>('alerts');
   const [providerConfig, setProviderConfig] = useState(() => notificationService.getProviderConfig());
   const [logs, setLogs] = useState(() => notificationService.getDeliveryLogs());
+  const [adminAlerts, setAdminAlerts] = useState<any[]>([]);
+  const [alertsLoading, setAlertsLoading] = useState(false);
+
+  const loadAdminAlerts = async () => {
+    setAlertsLoading(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/admin/notifications?limit=50', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setAdminAlerts(Array.isArray(data.notifications) ? data.notifications : []);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setAlertsLoading(false);
+    }
+  };
+
+  React.useEffect(() => {
+    loadAdminAlerts();
+  }, []);
 
   // Broadcast state
   const [broadcastType, setBroadcastType] = useState<NotificationType>('SYSTEM');
@@ -74,7 +98,19 @@ export const AdminNotificationsPanel: React.FC = () => {
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl">
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-2xl">
+          <button
+            onClick={() => {
+              setActiveTab('alerts');
+              loadAdminAlerts();
+            }}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              activeTab === 'alerts' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            Admin Alerts
+          </button>
           <button
             onClick={() => setActiveTab('broadcast')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
@@ -107,6 +143,52 @@ export const AdminNotificationsPanel: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Admin Verification & Platform Alerts Tab */}
+      {activeTab === 'alerts' && (
+        <div className="mt-6 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-500">
+              Incoming business verification submissions and system alerts
+            </p>
+            <button
+              type="button"
+              onClick={loadAdminAlerts}
+              disabled={alertsLoading}
+              className="flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${alertsLoading ? 'animate-spin' : ''}`} /> Refresh
+            </button>
+          </div>
+          {adminAlerts.length === 0 ? (
+            <div className="p-8 text-center bg-slate-50 rounded-2xl text-xs text-slate-500 border border-dashed border-slate-200">
+              No incoming verification alerts yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {adminAlerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className="p-4 rounded-2xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-4"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-black text-slate-900">{alert.title}</span>
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-blue-100 text-blue-800">
+                        {String(alert.type || 'ALERT').replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">{alert.message}</p>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-400 whitespace-nowrap">
+                    {alert.createdAt ? new Date(alert.createdAt).toLocaleString() : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Broadcast Tab */}
       {activeTab === 'broadcast' && (

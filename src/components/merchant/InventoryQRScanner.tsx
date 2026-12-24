@@ -7,7 +7,7 @@ import {
 import jsQR from 'jsqr';
 import { useAppStore } from '../../store/useAppStore';
 import { db } from '../../lib/firebase';
-import { doc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc, updateDoc } from '../../lib/firebase';
 import { MenuItem, Product } from '../../types';
 
 export interface ScannedInventoryData {

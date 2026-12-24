@@ -1,15 +1,47 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { Shield, Search, Activity, UserCheck, AlertTriangle, Clock, RefreshCw, FileText, Download } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { AuditAction } from '../../types';
+import { AuditAction, AuditLog } from '../../types';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import { motion, AnimatePresence } from 'motion/react';
 
 export function AdminLogsDashboard() {
   const { auditLogs = [] } = useAppStore();
+  const [serverLogs, setServerLogs] = useState<AuditLog[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAction, setSelectedAction] = useState<AuditAction | 'ALL'>('ALL');
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/admin/audit-logs?limit=200', { headers });
+        if (res.ok && active) {
+          const data = await res.json();
+          if (Array.isArray(data?.logs)) {
+            setServerLogs(data.logs);
+          }
+        }
+      } catch {
+        // Keep local logs if offline
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
   
-  const safeLogs = auditLogs || [];
+  const safeLogs = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const l of auditLogs || []) {
+      if (l?.id) map.set(l.id, l);
+    }
+    for (const l of serverLogs || []) {
+      if (l?.id) map.set(l.id, l);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  }, [auditLogs, serverLogs]);
 
   const filteredLogs = useMemo(() => {
     return safeLogs.filter(log => {
@@ -101,7 +133,7 @@ export function AdminLogsDashboard() {
         <div className="flex items-center gap-3 bg-white p-2 rounded-2xl shadow-sm border border-slate-200/60">
           <div className="px-4 py-2 bg-slate-50 rounded-xl">
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Total Logs</p>
-            <p className="text-lg font-black text-[#0F172A]">{auditLogs.length}</p>
+            <p className="text-lg font-black text-[#0F172A]">{safeLogs.length}</p>
           </div>
           
           <button 

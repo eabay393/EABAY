@@ -17,6 +17,10 @@ import {
 } from '../../types';
 import { supportService } from '../../lib/support/supportService';
 import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { auth, db, doc, setDoc, stripUndefinedFields } from '../../lib/firebase';
+
+const OFFICIAL_SUPPORT_EMAIL = 'eabayesa@gmail.com';
+const OFFICIAL_SUPPORT_WHATSAPP = '+27732154120';
 
 export interface SupportCenterProps {
   initialTab?: 'help' | 'contact' | 'tickets' | 'create';
@@ -170,6 +174,17 @@ export const SupportCenter: React.FC<SupportCenterProps> = ({
       city: currentLocation?.city,
       attachments
     });
+
+    if (auth.currentUser?.uid) {
+      await setDoc(
+        doc(db, 'supportTickets', newTicket.id),
+        stripUndefinedFields({
+          ...newTicket,
+          userId: auth.currentUser.uid,
+          updatedAt: Date.now(),
+        })
+      ).catch(() => {});
+    }
 
     addAuditLog({
       action: 'CREATE',
@@ -455,78 +470,78 @@ export const SupportCenter: React.FC<SupportCenterProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               
               {/* WhatsApp Card */}
-              {regionalSupport.whatsapp ? (
-                <div className="p-6 rounded-3xl bg-emerald-50/80 border border-emerald-200 flex flex-col justify-between">
-                  <div>
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-500 text-white flex items-center justify-center font-bold mb-4 shadow-md shadow-emerald-500/20">
-                      WA
+              {(() => {
+                const whatsappNumber = regionalSupport.whatsapp || OFFICIAL_SUPPORT_WHATSAPP;
+                const supportEmail = regionalSupport.email || OFFICIAL_SUPPORT_EMAIL;
+                const supportPhone = regionalSupport.phone || OFFICIAL_SUPPORT_WHATSAPP;
+                return (
+                  <>
+                    <div className="p-6 rounded-3xl bg-emerald-50/80 border border-emerald-200 flex flex-col justify-between">
+                      <div>
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-500 text-white flex items-center justify-center font-bold mb-4 shadow-md shadow-emerald-500/20">
+                          WA
+                        </div>
+                        <h4 className="text-lg font-black text-emerald-950 font-display">Official WhatsApp Desk</h4>
+                        <p className="text-xs text-emerald-700 font-medium mt-1 mb-4">
+                          Chat directly with EABAY support for quick order questions, account help, or business verification.
+                        </p>
+                        <p className="font-mono font-black text-emerald-900 text-sm mb-4">
+                          {whatsappNumber}
+                        </p>
+                      </div>
+                      <a
+                        href={`https://wa.me/${whatsappNumber.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Hello EABAY Support, I need assistance with my account.')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-3 bg-[#25D366] hover:bg-[#1ebd5a] text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-[#25D366]/20 transition-colors"
+                      >
+                        <ExternalLink className="w-4 h-4" /> Open WhatsApp Chat
+                      </a>
                     </div>
-                    <h4 className="text-lg font-black text-emerald-950 font-display">Official WhatsApp Desk</h4>
-                    <p className="text-xs text-emerald-700 font-medium mt-1 mb-4">
-                      Chat directly with local support agents for quick order questions or payment receipts.
-                    </p>
-                    <p className="font-mono font-black text-emerald-900 text-sm mb-4">
-                      {regionalSupport.whatsapp}
-                    </p>
-                  </div>
-                  <a
-                    href={`https://wa.me/${regionalSupport.whatsapp.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Hello EABAY Support, I need assistance with my account.')}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="w-full py-3 bg-[#25D366] hover:bg-[#1ebd5a] text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-[#25D366]/20 transition-colors"
-                  >
-                    <ExternalLink className="w-4 h-4" /> Open WhatsApp Chat
-                  </a>
-                </div>
-              ) : (
-                <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
-                  <div>
-                    <h4 className="text-base font-black text-slate-900">Regional WhatsApp Desk</h4>
-                    <p className="text-xs text-slate-500 font-medium mt-1 mb-4">
-                      WhatsApp direct chat is not yet configured for {currentLocation?.country || 'this region'}. Please use the in-app support ticketing system.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setActiveTab('create')}
-                    className="w-full py-3 bg-slate-900 text-white rounded-2xl font-black text-xs"
-                  >
-                    Open Support Ticket Instead
-                  </button>
-                </div>
-              )}
 
-              {/* Phone & Email Card */}
-              <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
-                <div>
-                  <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold mb-4 shadow-md">
-                    <Phone className="w-5 h-5 text-emerald-400" />
-                  </div>
-                  <h4 className="text-lg font-black text-slate-900 font-display">Direct Phone & Email</h4>
-                  <p className="text-xs text-slate-500 font-medium mt-1 mb-4">
-                    Hours: {regionalSupport.hours || '24/7 Desk'}
-                  </p>
-                  <div className="space-y-2 mb-4 text-xs font-bold text-slate-700">
-                    <p className="flex items-center gap-2">
-                      <Phone className="w-4 h-4 text-slate-400" />
-                      <a href={`tel:${regionalSupport.phone}`} className="hover:text-emerald-600 transition-colors">
-                        {regionalSupport.phone}
+                    {/* Phone & Email Card */}
+                    <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
+                      <div>
+                        <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold mb-4 shadow-md">
+                          <Phone className="w-5 h-5 text-emerald-400" />
+                        </div>
+                        <h4 className="text-lg font-black text-slate-900 font-display">Direct Phone & Email</h4>
+                        <p className="text-xs text-slate-500 font-medium mt-1 mb-4">
+                          Hours: {regionalSupport.hours || '24/7 Support Desk'}
+                        </p>
+                        <div className="space-y-2 mb-4 text-xs font-bold text-slate-700">
+                          <p className="flex items-center gap-2">
+                            <Phone className="w-4 h-4 text-slate-400" />
+                            <a href={`tel:${supportPhone}`} className="hover:text-emerald-600 transition-colors">
+                              {supportPhone}
+                            </a>
+                          </p>
+                          <p className="flex items-center gap-2">
+                            <FileText className="w-4 h-4 text-slate-400" />
+                            <a href={`mailto:${supportEmail}`} className="hover:text-emerald-600 transition-colors">
+                              {supportEmail}
+                            </a>
+                          </p>
+                          {supportEmail.toLowerCase() !== OFFICIAL_SUPPORT_EMAIL.toLowerCase() && (
+                            <p className="flex items-center gap-2 text-[11px] text-slate-500">
+                              <Globe className="w-3.5 h-3.5 text-slate-400" />
+                              <a href={`mailto:${OFFICIAL_SUPPORT_EMAIL}`} className="hover:text-emerald-600 transition-colors">
+                                Global Desk: {OFFICIAL_SUPPORT_EMAIL}
+                              </a>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <a
+                        href={`mailto:${supportEmail}`}
+                        className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Send className="w-4 h-4" /> Email EABAY Support
                       </a>
-                    </p>
-                    <p className="flex items-center gap-2">
-                      <FileText className="w-4 h-4 text-slate-400" />
-                      <a href={`mailto:${regionalSupport.email}`} className="hover:text-emerald-600 transition-colors">
-                        {regionalSupport.email}
-                      </a>
-                    </p>
-                  </div>
-                </div>
-                <a
-                  href={`tel:${regionalSupport.phone}`}
-                  className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Phone className="w-4 h-4" /> Call Direct Hotline
-                </a>
-              </div>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

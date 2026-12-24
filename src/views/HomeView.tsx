@@ -1,13 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Search, ChevronRight, UtensilsCrossed, ShoppingCart, ShoppingBag, Bed, Briefcase, Truck, Settings, Printer, Package, Grid2X2, Heart, ShieldCheck, Globe2, CircleDollarSign, Languages, MapPin, Clock, Megaphone, Sparkles, ArrowUpRight, ArrowRight, Users, Crown, Scale, Wallet, Building2, Gift, Boxes, Plane, Zap, Train, Radio, Compass, Atom, Sun, Binary, Tv, Award, Store, MessageSquare, HelpCircle, Star } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { EabayLogo } from '../components/common/EabayLogo';
 import { useTranslation } from '../lib/i18n';
 import { DEMO_RESTAURANTS } from '../data';
 import { adService } from '../lib/advertising/adService';
 import { Footer } from '../components/layout/Footer';
 import { BannerController } from '../components/home/BannerController';
-import { RestaurantCardSkeleton } from '../components/common/MarketplaceSkeleton';
 import { OfflineBanner } from '../components/common/OfflineBanner';
 import { CommunityQASubsection } from '../components/reviews/CommunityQASubsection';
 import { AppDownloadSection } from '../components/home/AppDownloadSection';
@@ -26,39 +24,28 @@ export const HomeView: React.FC = () => {
     setAiModalOpen
   } = useAppStore();
   const { t } = useTranslation(language);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-
-  useEffect(() => {
-    setIsLoading(true);
-    const timer = setTimeout(() => {
-      setIsLoading(false);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [currentLocation?.countryCode]);
 
   const desktopCategories = [
     { id: 'food', icon: UtensilsCrossed, label: t('nav.food').toUpperCase(), color: 'bg-red-500' },
     { id: 'shop', icon: ShoppingCart, label: t('nav.shop').toUpperCase(), color: 'bg-emerald-500' },
-    { id: 'groceries', icon: ShoppingBag, label: t('nav.groceries').toUpperCase(), color: 'bg-blue-500' },
-    { id: 'e_digital', icon: Award, label: 'E-DIGITAL', color: 'bg-purple-600' },
+    { id: 'courier', icon: Truck, label: 'DELIVERY', color: 'bg-sky-600' },
     { id: 'hotels', icon: Bed, label: t('nav.hotels').toUpperCase(), color: 'bg-purple-500' },
     { id: 'jobs', icon: Briefcase, label: t('nav.jobs').toUpperCase(), color: 'bg-orange-500' },
-    { id: 'services', icon: Settings, label: t('nav.services').toUpperCase(), color: 'bg-indigo-600' },
-    { id: 'package', icon: Package, label: (t('home.sendPackage') || 'COURIER').toUpperCase(), color: 'bg-blue-600' },
+    { id: 'e_digital', icon: Settings, label: 'E-DIGITAL', color: 'bg-indigo-600' },
+    { id: 'groceries', icon: ShoppingBag, label: t('nav.groceries').toUpperCase(), color: 'bg-blue-500' },
     { id: 'printing', icon: Printer, label: (t('home.printingServices') || 'PRINTING').toUpperCase(), color: 'bg-rose-500' },
     { id: 'promotions', icon: Gift, label: 'DEALS & DISCOUNTS', color: 'bg-amber-500' },
     { id: 'whatsapp_order', icon: Megaphone, label: 'WHATSAPP ORDER', color: 'bg-green-600' },
   ];
 
   const mobileCategories = [
-    { id: 'food', name: t('nav.restaurants') || 'Food & Dining', icon: '🍽️' },
-    { id: 'groceries', name: t('nav.groceries') || 'Groceries', icon: '🛒' },
-    { id: 'shop', name: t('nav.shop') || 'Marketplace', icon: '🛍️' },
-    { id: 'e_digital', name: 'E-Digital', icon: '✨' },
-    { id: 'package', name: t('home.sendPackage') || 'Courier', icon: '📦' },
+    { id: 'food', name: t('nav.food') || 'Food', icon: '🍽️' },
+    { id: 'shop', name: t('nav.shop') || 'Shop', icon: '🛍️' },
+    { id: 'courier', name: 'Delivery', icon: 'TRUCK' },
     { id: 'hotels', name: t('nav.hotels') || 'Hotels', icon: '🏨' },
-    { id: 'services', name: t('nav.services') || 'Services', icon: '🔧' },
     { id: 'jobs', name: t('nav.jobs') || 'Jobs', icon: '💼' },
+    { id: 'e_digital', name: 'E-Digital', icon: '✨' },
+    { id: 'groceries', name: t('nav.groceries') || 'Groceries', icon: '🛒' },
     { id: 'printing', name: t('home.printingServices') || 'Printing', icon: '🖨️' },
     { id: 'whatsapp_order', name: 'WhatsApp Order', icon: '💬' },
   ];
@@ -156,8 +143,8 @@ export const HomeView: React.FC = () => {
                 }}
                 className="flex flex-col items-center gap-1.5 snap-start shrink-0 focus:outline-none group"
               >
-                <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center text-3xl border border-slate-100 shadow-2xs group-hover:border-emerald-300 group-active:scale-95 transition-all">
-                  {cat.icon}
+                <div className={`w-16 h-16 rounded-2xl flex items-center justify-center text-3xl border shadow-2xs group-hover:border-emerald-300 group-active:scale-95 transition-all ${cat.id === 'courier' ? 'bg-sky-50 border-sky-200 text-sky-600' : 'bg-slate-50 border-slate-100'}`}>
+                  {cat.icon === 'TRUCK' ? <Truck className="w-7 h-7 text-sky-600" /> : cat.icon}
                 </div>
                 <span className="text-[11px] font-bold text-slate-700 max-w-[68px] text-center truncate">{cat.name}</span>
               </button>
@@ -213,30 +200,23 @@ export const HomeView: React.FC = () => {
           <section>
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-xl font-black text-slate-900 tracking-tight">{t('home.popularRestaurants') || 'Popular Restaurants'}</h2>
-              <button className="text-emerald-600 text-sm font-bold flex items-center">
+              <button onClick={() => setActiveTab('food')} className="text-emerald-600 text-sm font-bold flex items-center cursor-pointer">
                 {t('home.viewAll') || 'See all'} <ChevronRight className="w-4 h-4" />
               </button>
             </div>
             
             <div className="space-y-4">
-              {isLoading ? (
-                <>
-                  <RestaurantCardSkeleton />
-                  <RestaurantCardSkeleton />
-                  <RestaurantCardSkeleton />
-                </>
-              ) : (
-                popularPlaces.map(place => (
+              {popularPlaces.map(place => (
                 <div key={place.id} className="bg-white rounded-[24px] overflow-hidden border border-slate-100 shadow-sm flex flex-col relative">
                   {/* Cover Image */}
                   <div className="h-40 relative bg-slate-100">
-                    <img src={place.coverUrl} alt={place.name} className="w-full h-full object-cover" loading="lazy" />
+                    <img src={place.coverUrl} alt={place.name} className="w-full h-full object-cover" loading="lazy" decoding="async" />
                     {!place.isOpen && (
                       <div className="absolute inset-0 bg-white/60 backdrop-blur-sm flex items-center justify-center">
                         <span className="bg-white px-3 py-1 rounded-full text-xs font-black text-slate-500 uppercase tracking-wider shadow-sm">Closed</span>
                       </div>
                     )}
-                    <button className="absolute top-3 right-3 p-2 bg-white/20 hover:bg-white/40 backdrop-blur-md rounded-full text-white transition-colors">
+                    <button className="absolute top-3 right-3 p-2 bg-white/20 hover:bg-white/40 backdrop-blur-md rounded-full text-white transition-colors" aria-label="Save favorite">
                       <Heart className="w-4 h-4" />
                     </button>
                   </div>
@@ -245,7 +225,7 @@ export const HomeView: React.FC = () => {
                   <div className="p-4 relative">
                     {/* Logo overlapping cover */}
                     <div className="absolute -top-6 left-4 w-12 h-12 rounded-xl bg-white p-0.5 shadow-md">
-                      <img src={place.logoUrl} alt="" className="w-full h-full object-cover rounded-lg" />
+                      <img src={place.logoUrl} alt={place.name} className="w-full h-full object-cover rounded-lg" loading="lazy" decoding="async" />
                     </div>
                     
                     <div className="mt-4 flex items-start justify-between gap-2">
@@ -270,7 +250,7 @@ export const HomeView: React.FC = () => {
                         setActiveTab('food');
                       }}
                       disabled={!place.isOpen}
-                      className={`w-full py-3 rounded-xl font-black text-sm transition-colors ${
+                      className={`w-full py-3 rounded-xl font-black text-sm transition-colors cursor-pointer ${
                         place.isOpen 
                           ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100' 
                           : 'bg-slate-100 text-slate-400 cursor-not-allowed'
@@ -280,7 +260,7 @@ export const HomeView: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ))) }
+              ))}
             </div>
           </section>
 
@@ -310,7 +290,7 @@ export const HomeView: React.FC = () => {
 
       {/* --- DESKTOP HERO SECTION: BANNERCONTROLLER COUNTRY HERO --- */}
       <div className="hidden lg:block">
-        <BannerController hideBundles={true} />
+        <BannerController hideBundles={true} disableAutoDetect={true} />
       </div>
 
       <div className="hidden lg:block max-w-7xl mx-auto px-4 relative z-10">
@@ -405,7 +385,7 @@ export const HomeView: React.FC = () => {
 
         {/* 3. Regional Featured Bundles (Cleanly positioned with zero overlap) */}
         <div className="mb-10">
-          <BannerController bundlesOnly={true} />
+          <BannerController bundlesOnly={true} disableAutoDetect={true} />
         </div>
 
       </div>
@@ -445,35 +425,25 @@ export const HomeView: React.FC = () => {
       <div className="hidden lg:block max-w-7xl mx-auto px-4 mb-24 mt-2">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-3xl font-black text-[#0F172A] font-display tracking-tight">{t('home.popularNearYou') || 'Popular Near You'}</h2>
-          <button className="text-blue-600 font-bold text-sm hover:underline flex items-center">
+          <button onClick={() => setActiveTab('food')} className="text-blue-600 font-bold text-sm hover:underline flex items-center cursor-pointer">
             {t('home.viewAll') || 'See all'} <ChevronRight className="w-4 h-4 ml-0.5" />
           </button>
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
-          {isLoading ? (
-            <>
-              <RestaurantCardSkeleton />
-              <RestaurantCardSkeleton />
-              <RestaurantCardSkeleton />
-              <RestaurantCardSkeleton />
-              <RestaurantCardSkeleton />
-              <RestaurantCardSkeleton />
-            </>
-          ) : (
-            popularPlaces.map((place, idx) => (
-              <div key={idx} 
+          {popularPlaces.map((place, idx) => (
+              <div key={place.id || idx} 
                    onClick={() => {
                      setSelectedRestaurantId(place.id);
                      setActiveTab('food');
                    }}
                    className="bg-white rounded-[24px] overflow-hidden border border-slate-100 shadow-[0_8px_30px_rgba(0,0,0,0.04)] hover:shadow-[0_8px_30px_rgba(0,0,0,0.12)] transition-all group cursor-pointer flex flex-col">
                 <div className="relative h-44 overflow-hidden bg-slate-100">
-                  <img src={place.coverUrl} alt={place.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" loading="lazy" />
+                  <img src={place.coverUrl} alt={place.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" loading="lazy" decoding="async" />
                   <div className="absolute top-3 left-3 px-2 py-0.5 rounded-lg bg-black/60 backdrop-blur-md text-[10px] font-black uppercase text-emerald-400 border border-white/10">
                     ⚡ 30m Boda
                   </div>
-                  <button className="absolute top-3 right-3 p-2 bg-black/30 hover:bg-black/50 backdrop-blur-md rounded-full text-white transition-colors">
+                  <button className="absolute top-3 right-3 p-2 bg-black/30 hover:bg-black/50 backdrop-blur-md rounded-full text-white transition-colors" aria-label="Save favorite">
                     <Heart className="w-4 h-4" />
                   </button>
                 </div>
@@ -495,8 +465,7 @@ export const HomeView: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ))
-          )}
+            ))}
         </div>
       </div>
 

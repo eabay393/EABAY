@@ -1,16 +1,15 @@
 import React, { useState } from 'react';
 import { Printer, LogOut, TrendingUp, FileText, CheckCircle2, LifeBuoy } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { auth } from '../../lib/firebase';
-import { signOut } from 'firebase/auth';
+import { firebaseSignOutCompletely } from '../../lib/firebaseAuth';
 import { BusinessSupportHub } from '../../components/support/BusinessSupportHub';
 
 export const PrintingDashboard: React.FC = () => {
   const { user, setActiveTab } = useAppStore();
   const [activeTab, setLocalTab] = useState<'NEW' | 'PROCESSING' | 'READY' | 'SUPPORT'>('NEW');
 
-  const handleLogout = () => {
-    signOut(auth);
+  const handleLogout = async () => {
+    await firebaseSignOutCompletely();
     setActiveTab('home');
   };
 

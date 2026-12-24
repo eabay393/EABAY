@@ -1,104 +1,110 @@
-// Centralized Supabase Storage Client Service for EABAY
-// Uses Firebase Auth ID tokens + official @supabase/supabase-js + Firestore metadata references.
-import { collection, doc, getDocs, limit, query, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { auth } from '../firebase';
 import { getFirebaseIdToken } from '../authHeaders';
-import {
-  isPrivateSupabaseBucket,
-  resolveSupabaseBucket,
-  supabase,
-  SUPABASE_BUCKET_RULES,
-  type SupabaseBucketId,
-} from '../supabase';
 
-export type EabayStorageFolder =
-  | SupabaseBucketId
-  // Legacy folder aliases still supported safely across existing components
-  | 'profile_pictures'
-  | 'product_images'
-  | 'restaurant_images'
+export type StorageBucketId =
+  | 'product-images'
+  | 'restaurant-images'
+  | 'business-banners'
+  | 'profile-images'
+  | 'application-media'
+  | 'private-documents'
+  | 'payment-receipts'
+  | 'verification-documents'
+  | 'printing-files';
+
+export type StorageFolder =
+  | StorageBucketId
+  | 'products'
+  | 'restaurants'
+  | 'businesses'
+  | 'business-files'
+  | 'profiles'
+  | 'avatars'
+  | 'media'
+  | 'documents'
+  | 'receipts'
+  | 'verification'
   | 'verification_documents'
-  | 'payment_proofs'
-  | 'pdfs'
   | 'resumes'
   | 'support_attachments'
+  | 'printing'
   | 'reviews'
-  | 'custom_cards'
-  | 'general'
-  | 'profiles'
-  | 'menu_items'
-  | 'receipts'
-  | 'giveaway'
-  | 'banners'
-  | 'delivery_proofs';
+  | 'general';
+
+export interface BucketRuleInfo {
+  id: StorageBucketId;
+  public: boolean;
+  maxSizeMb: number;
+  allowedMimes: string[];
+  ready: boolean;
+}
 
 export interface StorageConfigResponse {
   provider: string;
-  activeStorageMode: 'supabase';
+  activeStorageMode: 'r2' | 'local-dev' | 'unconfigured';
+  r2Configured?: boolean;
   connected: boolean;
-  supabaseUrl: string;
-  authMode: 'service_role' | 'firebase_third_party_jwt';
-  buckets: Array<{
-    id: SupabaseBucketId;
-    public: boolean;
-    maxSizeMb: number;
-    allowedMimes: string[];
-    ready: boolean;
-  }>;
-  bucketsReady: SupabaseBucketId[];
-  missingBuckets: SupabaseBucketId[];
-  sqlSetupRequired: boolean;
+  missingEnvVars?: string[];
+  r2PublicBucket?: string | null;
+  r2PrivateBucket?: string | null;
+  r2EffectivePrivateBucket?: string | null;
+  r2PrivateBucketFallbackActive?: boolean;
+  r2Region?: string | null;
+  r2ConfigWarning?: string | null;
+  r2ConfigError?: string | null;
+  r2PublicUrlConfigured?: boolean;
+  r2EndpointHost?: string | null;
+  r2HealthCheck?: {
+    ok: boolean;
+    region: string | null;
+    publicBucket: string | null;
+    privateBucket: string | null;
+    effectivePrivateBucket?: string | null;
+    privateBucketFallbackActive?: boolean;
+    publicBucketOk: boolean;
+    privateBucketOk: boolean;
+    error?: string;
+    warning?: string | null;
+    checkedAt: number;
+  };
+  buckets: BucketRuleInfo[];
+  bucketsReady: string[];
+  missingBuckets: string[];
   blocker: string | null;
   userQuotaMb: number;
   supportedMimeTypes: string[];
 }
 
-export interface UploadFileOptions {
+export interface StorageUploadOptions {
   entityId?: string;
   entityType?: string;
+  previousFileId?: string;
   previousUrl?: string;
-  replacePreviousFileId?: string;
-  compress?: boolean;
   deduplicate?: boolean;
   onProgress?: (percent: number) => void;
+  retryCount?: number;
 }
 
-export interface UploadResult {
-  success: boolean;
-  fileId?: string;
-  url: string;
-  publicUrl?: string;
-  signedUrl?: string;
-  signedUrlExpiresAt?: number;
-  downloadUrl?: string;
-  storageReference?: string;
-  bucket?: SupabaseBucketId;
-  objectPath?: string;
-  filename: string;
-  folder?: string;
-  mimeType?: string;
-  sizeBytes: number;
-  originalSizeBytes?: number;
-  compressed?: boolean;
-  sha256?: string;
-  isPrivate?: boolean;
-  deduplicated?: boolean;
-  provider: 'SUPABASE';
-  errorCode?: string;
-  error?: string;
+export interface StorageUsageSummary {
+  usedBytes: number;
+  quotaBytes: number;
+  fileCount: number;
+  percentUsed: number;
 }
+
+export type StorageUsageStats = StorageUsageSummary;
 
 export interface StorageFileListItem {
   fileId: string;
   ownerUid: string;
   filename: string;
-  bucket: SupabaseBucketId;
+  bucket: StorageBucketId;
   objectPath: string;
   entityId?: string;
   entityType?: string;
   mimeType: string;
   sizeBytes: number;
-  sha256?: string;
+  sha256: string;
   isPrivate: boolean;
   url: string;
   publicUrl?: string;
@@ -106,606 +112,608 @@ export interface StorageFileListItem {
   uploadedAt: number;
 }
 
-export interface StorageUsageSummary {
-  usedBytes: number;
-  fileCount: number;
-  quotaBytes: number;
+export interface StorageUploadResult {
+  success: boolean;
+  provider: 'CLOUDFLARE_R2' | 'LOCAL' | 'LOCAL_DEV_FALLBACK';
+  fileId?: string;
+  filename?: string;
+  bucket?: StorageBucketId;
+  objectPath?: string;
+  url?: string;
+  publicUrl?: string;
+  signedUrl?: string;
+  storageReference?: string;
+  downloadUrl?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  sha256?: string;
+  isPrivate?: boolean;
+  deduplicated?: boolean;
+  uploadedAt?: number;
+  error?: string;
+  errorCode?: string;
 }
 
-export function extractStorageFileId(urlOrRef?: string | null): string | null {
-  if (!urlOrRef) return null;
-  const apiMatch = urlOrRef.match(/\/api\/storage\/files\/([a-zA-Z0-9_-]+)/);
-  if (apiMatch) return apiMatch[1];
-  return null;
+export const PRIVATE_BUCKETS: StorageBucketId[] = [
+  'private-documents',
+  'payment-receipts',
+  'verification-documents',
+  'printing-files',
+];
+
+const BUCKET_ALIASES: Record<string, StorageBucketId> = {
+  'product-images': 'product-images',
+  products: 'product-images',
+  'restaurant-images': 'restaurant-images',
+  restaurants: 'restaurant-images',
+  'business-banners': 'business-banners',
+  businesses: 'business-banners',
+  'business-files': 'business-banners',
+  'profile-images': 'profile-images',
+  profiles: 'profile-images',
+  avatars: 'profile-images',
+  'application-media': 'application-media',
+  media: 'application-media',
+  reviews: 'application-media',
+  general: 'application-media',
+  'private-documents': 'private-documents',
+  documents: 'private-documents',
+  'payment-receipts': 'payment-receipts',
+  receipts: 'payment-receipts',
+  'verification-documents': 'verification-documents',
+  verification: 'verification-documents',
+  verification_documents: 'verification-documents',
+  resumes: 'private-documents',
+  support_attachments: 'private-documents',
+  'printing-files': 'printing-files',
+  printing: 'printing-files',
+};
+
+const MAX_MB: Record<StorageBucketId, number> = {
+  'product-images': 10,
+  'restaurant-images': 10,
+  'business-banners': 10,
+  'profile-images': 5,
+  'application-media': 10,
+  'private-documents': 15,
+  'payment-receipts': 15,
+  'verification-documents': 15,
+  'printing-files': 15,
+};
+
+export function resolveBucket(folder: string): StorageBucketId {
+  return BUCKET_ALIASES[String(folder || '').toLowerCase()] || 'application-media';
 }
 
-export function extractSupabaseLocation(
-  urlOrRef?: string | null
-): { bucket: SupabaseBucketId; objectPath: string } | null {
-  if (!urlOrRef) return null;
-  const protoMatch = urlOrRef.match(/^supabase:\/\/([a-z0-9-]+)\/(.+)$/i);
-  if (protoMatch) {
-    return {
-      bucket: resolveSupabaseBucket(protoMatch[1]),
-      objectPath: decodeURIComponent(protoMatch[2]),
-    };
-  }
-  const publicMatch = urlOrRef.match(/\/storage\/v1\/object\/public\/([a-z0-9-]+)\/([^?]+)/i);
-  if (publicMatch) {
-    return {
-      bucket: resolveSupabaseBucket(publicMatch[1]),
-      objectPath: decodeURIComponent(publicMatch[2]),
-    };
-  }
-  return null;
-}
-
-export function isProtectedStorageUrl(urlOrRef?: string | null): boolean {
+export function isManagedStorageUrl(urlOrRef?: string): boolean {
   if (!urlOrRef) return false;
-  if (urlOrRef.startsWith('/api/storage/files/')) return true;
-  if (urlOrRef.startsWith('supabase://')) return true;
-  if (urlOrRef.includes('/storage/v1/object/sign/')) return true;
-  return false;
+  return (
+    urlOrRef.startsWith('/api/local-files/') ||
+    urlOrRef.startsWith('/api/local-files-private/') ||
+    urlOrRef.startsWith('/api/storage/files/') ||
+    /\.r2\.(dev|cloudflarestorage\.com)\//i.test(urlOrRef)
+  );
 }
 
-async function computeFileSha256(blob: Blob): Promise<string | undefined> {
-  try {
-    if (typeof crypto === 'undefined' || !crypto.subtle) return undefined;
-    const buf = await blob.arrayBuffer();
-    const digest = await crypto.subtle.digest('SHA-256', buf);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  } catch {
-    return undefined;
-  }
+export function isProtectedStorageUrl(urlOrRef?: string): boolean {
+  if (!urlOrRef) return false;
+  return (
+    urlOrRef.startsWith('/api/local-files-private/') ||
+    urlOrRef.startsWith('/api/storage/files/') ||
+    /\.r2\.cloudflarestorage\.com\//i.test(urlOrRef)
+  );
 }
 
-/**
- * Compresses raster images client-side using Canvas (skipping PDFs and GIFs)
- * to optimize Supabase free-plan storage quotas and upload speed.
- */
-export async function compressImageForBucket(
-  file: Blob,
-  filename: string,
-  bucket: SupabaseBucketId
-): Promise<{ blob: Blob; filename: string; compressed: boolean }> {
-  const mime = (file.type || '').toLowerCase();
-  if (
-    typeof document === 'undefined' ||
-    typeof createImageBitmap === 'undefined' ||
-    !mime.startsWith('image/') ||
-    mime === 'image/gif' ||
-    file.size < 45 * 1024
-  ) {
-    return { blob: file, filename, compressed: false };
+export function extractStorageFileId(urlOrRef?: string): string | null {
+  if (!urlOrRef) return null;
+  if (/^f_[a-z0-9_]+$/i.test(urlOrRef.trim())) return urlOrRef.trim();
+  const m = String(urlOrRef).match(/\/api\/(?:storage\/files|local-files-private)\/([^/?#]+)/i);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+export function extractStorageLocation(urlOrRef?: string): {
+  bucket?: StorageBucketId;
+  objectPath?: string;
+  fileId?: string;
+} | null {
+  if (!urlOrRef) return null;
+  const trimmed = urlOrRef.trim();
+  if (/^f_[a-z0-9_]+$/i.test(trimmed)) {
+    return { fileId: trimmed };
   }
-
-  const maxDimension = bucket === 'profile-images' ? 800 : 1600;
-  try {
-    const bitmap = await createImageBitmap(file);
-    let { width, height } = bitmap;
-    if (width > maxDimension || height > maxDimension) {
-      const ratio = Math.min(maxDimension / width, maxDimension / height);
-      width = Math.max(1, Math.round(width * ratio));
-      height = Math.max(1, Math.round(height * ratio));
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      bitmap.close();
-      return { blob: file, filename, compressed: false };
-    }
-
-    try {
-      ctx.drawImage(bitmap, 0, 0, width, height);
-    } finally {
-      bitmap.close();
-    }
-
-    const compressedBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/webp', 0.82)
-    );
-
-    if (!compressedBlob || compressedBlob.size >= file.size) {
-      return { blob: file, filename, compressed: false };
-    }
-
-    const stem = filename.replace(/\.[^.]+$/, '') || 'image';
+  const pub = trimmed.match(/\/api\/local-files\/([a-z0-9-]+)\/(.+?)(?:\?.*)?$/i);
+  if (pub) {
     return {
-      blob: compressedBlob,
-      filename: `${stem}.webp`,
-      compressed: true,
+      bucket: resolveBucket(pub[1]),
+      objectPath: decodeURIComponent(pub[2]),
     };
-  } catch {
-    return { blob: file, filename, compressed: false };
   }
+  const priv = trimmed.match(/\/api\/(?:storage\/files|local-files-private)\/([^/?#]+)/i);
+  if (priv) {
+    return { fileId: decodeURIComponent(priv[1]) };
+  }
+  if (/\.r2\.cloudflarestorage\.com\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const parts = parsed.pathname.replace(/^\/+/, '').split('/');
+      // Path-style R2 URLs are /<bucket>/<key...>
+      if (parts.length >= 2) {
+        const keyCandidate = parts.slice(1).join('/');
+        if (keyCandidate.startsWith('private/') || keyCandidate.startsWith('public/')) {
+          return { objectPath: decodeURIComponent(keyCandidate) };
+        }
+      }
+      if (parsed.pathname.includes('/private/')) {
+        const idx = parsed.pathname.indexOf('private/');
+        return { objectPath: decodeURIComponent(parsed.pathname.slice(idx)) };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
-export class CloudStorageService {
-  private claimSyncedUid: string | null = null;
+function normalizeUploadOptions(opts?: StorageUploadOptions | string): StorageUploadOptions {
+  if (typeof opts === 'string') return { entityId: opts };
+  return opts || {};
+}
 
-  public async getStorageConfig(forceRefresh = false): Promise<StorageConfigResponse | null> {
+class LocalCloudStorageClient {
+  private cachedConfig: StorageConfigResponse | null = null;
+
+  public async getConfig(forceRefresh = false): Promise<StorageConfigResponse | null> {
+    if (this.cachedConfig && !forceRefresh) return this.cachedConfig;
     try {
       const res = await fetch(`/api/storage/config${forceRefresh ? '?refresh=1' : ''}`);
       if (!res.ok) return null;
-      return (await res.json()) as StorageConfigResponse;
+      const data = (await res.json()) as StorageConfigResponse;
+      this.cachedConfig = data;
+      return data;
     } catch {
       return null;
     }
   }
 
-  private async ensureSupabaseRoleClaimIfNeeded(token: string): Promise<void> {
-    const uid = auth.currentUser?.uid;
-    if (!uid || this.claimSyncedUid === uid) return;
-    this.claimSyncedUid = uid;
+  public async getStorageConfig(forceRefresh = false): Promise<StorageConfigResponse | null> {
+    return this.getConfig(forceRefresh);
+  }
+
+  public async uploadFile(
+    file: File | Blob,
+    filename: string,
+    folder: StorageFolder = 'application-media',
+    optionsOrEntityId?: StorageUploadOptions | string
+  ): Promise<StorageUploadResult> {
+    const options = normalizeUploadOptions(optionsOrEntityId);
+    const bucket = resolveBucket(folder);
+    const maxMb = MAX_MB[bucket];
+    const isPrivate = PRIVATE_BUCKETS.includes(bucket);
+
+    if (file.size === 0) {
+      return { success: false, provider: 'LOCAL', errorCode: 'EMPTY_FILE', error: 'The selected file is empty.' };
+    }
+    if (file.size > maxMb * 1024 * 1024) {
+      return {
+        success: false,
+        provider: 'LOCAL',
+        errorCode: 'FILE_TOO_LARGE',
+        error: `File is too large. Maximum size is ${maxMb} MB.`,
+      };
+    }
+
+    const allowed = isPrivate
+      ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']
+      : ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+    if (file.type && !allowed.includes(file.type.toLowerCase())) {
+      return {
+        success: false,
+        provider: 'LOCAL',
+        errorCode: 'UNSUPPORTED_FILE_TYPE',
+        error: isPrivate
+          ? 'Please select a JPG, PNG, WEBP, GIF, or PDF file.'
+          : 'Please select a JPG, PNG, WEBP, or GIF image.',
+      };
+    }
+
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      return {
+        success: false,
+        provider: 'LOCAL',
+        errorCode: 'AUTH_REQUIRED',
+        error: 'Please sign in before uploading files.',
+      };
+    }
+
+    const token = await getFirebaseIdToken(currentUser);
+    if (!token) {
+      return {
+        success: false,
+        provider: 'LOCAL',
+        errorCode: 'AUTH_REQUIRED',
+        error: 'Your session has expired. Please sign in again.',
+      };
+    }
+
+    const formData = new FormData();
+    formData.append('file', file, filename);
+    formData.append('filename', filename);
+    formData.append('mimeType', file.type || 'application/octet-stream');
+    formData.append('bucket', bucket);
+    if (options.entityId) formData.append('entityId', options.entityId);
+    if (options.entityType) formData.append('entityType', options.entityType);
+    if (options.previousFileId) formData.append('replacePreviousFileId', options.previousFileId);
+    if (options.previousUrl) formData.append('replacePreviousUrl', options.previousUrl);
+    if (options.deduplicate === false) formData.append('deduplicate', 'false');
+
+    options.onProgress?.(20);
+
     try {
-      const res = await fetch('/api/auth/supabase-claim', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+      const response = await new Promise<StorageUploadResult>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/storage/upload');
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable && evt.total > 0) {
+            const pct = Math.min(95, Math.round((evt.loaded / evt.total) * 90) + 5);
+            options.onProgress?.(pct);
+          }
+        };
+
+        xhr.onload = () => {
+          let data: any = {};
+          try {
+            data = JSON.parse(xhr.responseText || '{}');
+          } catch {
+            data = {};
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && data.success) {
+            options.onProgress?.(100);
+            resolve({
+              ...(data as StorageUploadResult),
+              filename: data.filename || filename,
+              signedUrl: data.signedUrl || data.url,
+              storageReference: data.storageReference || (data.bucket && data.objectPath ? `${data.bucket}/${data.objectPath}` : data.fileId),
+            });
+          } else {
+            const fallbackMsg = xhr.status
+              ? `Upload failed (HTTP ${xhr.status}). Please try again.`
+              : 'Could not upload file. Please try again.';
+            resolve({
+              success: false,
+              provider: 'LOCAL',
+              errorCode: data.errorCode || 'UPLOAD_FAILED',
+              error: data.error || fallbackMsg,
+            });
+          }
+        };
+
+        xhr.onerror = () => {
+          resolve({
+            success: false,
+            provider: 'LOCAL',
+            errorCode: 'NETWORK_ERROR',
+            error: 'Upload failed due to a network error. Please check your connection and try again.',
+          });
+        };
+
+        xhr.send(formData);
       });
-      const json = await res.json().catch(() => ({}));
-      if (json?.updated && auth.currentUser) {
-        await auth.currentUser.getIdToken(true).catch(() => {});
-      }
-    } catch {
-      // Non-fatal: Third-party auth check continues cleanly
+
+      return response;
+    } catch (err: any) {
+      return {
+        success: false,
+        provider: 'LOCAL',
+        errorCode: 'UPLOAD_FAILED',
+        error: err?.message || 'Could not upload file. Please try again.',
+      };
     }
-  }
-
-  private async persistFileReferenceToFirestore(payload: {
-    fileId: string;
-    ownerId: string;
-    bucket: SupabaseBucketId;
-    objectPath: string;
-    filename: string;
-    mimeType: string;
-    sizeBytes: number;
-    sha256?: string;
-    isPrivate: boolean;
-    entityId?: string;
-    entityType?: string;
-    publicUrl?: string;
-  }): Promise<void> {
-    try {
-      const cleanDoc: Record<string, any> = {
-        ownerId: payload.ownerId,
-        bucket: payload.bucket,
-        objectPath: payload.objectPath,
-        filename: payload.filename.slice(0, 200),
-        mimeType: payload.mimeType,
-        sizeBytes: payload.sizeBytes,
-        isPrivate: payload.isPrivate,
-        status: 'ACTIVE',
-        createdAt: Date.now(),
-      };
-      if (payload.sha256) cleanDoc.sha256 = payload.sha256;
-      if (payload.entityId) cleanDoc.entityId = payload.entityId.slice(0, 128);
-      if (payload.entityType) cleanDoc.entityType = payload.entityType.slice(0, 64);
-      if (payload.publicUrl) cleanDoc.publicUrl = payload.publicUrl.slice(0, 1024);
-
-      await setDoc(doc(db, 'storage_files', payload.fileId), cleanDoc);
-    } catch (err) {
-      console.warn('Unable to mirror storage file reference to Firestore:', err);
-    }
-  }
-
-  private sendWithProgress(
-    formData: FormData,
-    token: string,
-    onProgress?: (percent: number) => void
-  ): Promise<{ status: number; data: any }> {
-    return new Promise((resolve, reject) => {
-      if (typeof XMLHttpRequest === 'undefined' || !onProgress) {
-        fetch('/api/storage/upload', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body: formData,
-        })
-          .then(async (res) => {
-            const data = await res.json().catch(() => ({}));
-            resolve({ status: res.status, data });
-          })
-          .catch(reject);
-        return;
-      }
-
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/storage/upload');
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total > 0) {
-          const pct = Math.min(95, Math.max(5, Math.round((event.loaded / event.total) * 95)));
-          onProgress(pct);
-        }
-      };
-
-      xhr.onload = () => {
-        onProgress(100);
-        try {
-          const parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
-          resolve({ status: xhr.status, data: parsed });
-        } catch {
-          resolve({ status: xhr.status, data: {} });
-        }
-      };
-
-      xhr.onerror = () => reject(new Error('Network error while uploading to Supabase Storage.'));
-      xhr.send(formData);
-    });
   }
 
   /**
-   * Genuine upload to Supabase Storage with compression, free-plan deduplication,
-   * quota enforcement, progress updates, persistent Firestore metadata, and old-file cleanup.
+   * Matches existing app call convention: replaceFile(previousUrl, file, filename, folder, options)
    */
-  public async uploadFile(
+  public async replaceFile(
+    previousUrlOrId: string | undefined | null,
     file: File | Blob,
-    customFilename?: string,
-    folderOrBucket: EabayStorageFolder = 'application-media',
-    entityIdOrOptions?: string | UploadFileOptions
-  ): Promise<UploadResult> {
-    const opts: UploadFileOptions =
-      typeof entityIdOrOptions === 'string'
-        ? { entityId: entityIdOrOptions }
-        : entityIdOrOptions || {};
+    filename: string,
+    folder: StorageFolder,
+    options: StorageUploadOptions = {}
+  ): Promise<StorageUploadResult> {
+    const loc = previousUrlOrId ? extractStorageLocation(previousUrlOrId) : null;
+    return this.uploadFile(file, filename, folder, {
+      ...options,
+      previousFileId: options.previousFileId || loc?.fileId,
+      previousUrl: options.previousUrl || previousUrlOrId || undefined,
+    });
+  }
 
-    const bucket = resolveSupabaseBucket(folderOrBucket);
-    const rule = SUPABASE_BUCKET_RULES[bucket];
-    const initialFilename =
-      customFilename || (file instanceof File ? file.name : `upload_${Date.now()}.png`);
+  public async listUserFiles(params?: {
+    bucket?: StorageFolder;
+    includeAllAdmin?: boolean;
+  }): Promise<{ success: boolean; files: StorageFileListItem[]; usage?: StorageUsageSummary; error?: string }> {
+    return this.listFiles(params?.bucket, Boolean(params?.includeAllAdmin));
+  }
 
-    if (!file || file.size === 0) {
-      return {
-        success: false,
-        url: '',
-        filename: initialFilename,
-        sizeBytes: 0,
-        provider: 'SUPABASE',
-        errorCode: 'EMPTY_FILE',
-        error: 'Selected file is empty (0 bytes).',
-      };
-    }
+  public async listFiles(
+    bucket?: StorageFolder,
+    includeAll = false
+  ): Promise<{ success: boolean; files: StorageFileListItem[]; usage?: StorageUsageSummary; error?: string }> {
+    const token = await getFirebaseIdToken();
+    if (!token) return { success: false, files: [], error: 'Please sign in to view your files.' };
 
-    const initialToken = await getFirebaseIdToken();
-    const uid = auth.currentUser?.uid;
-    if (!initialToken || !uid) {
-      return {
-        success: false,
-        url: '',
-        filename: initialFilename,
-        sizeBytes: file.size,
-        provider: 'SUPABASE',
-        errorCode: 'AUTH_REQUIRED',
-        error: 'Please sign in to upload files to Supabase Storage.',
-      };
-    }
-
-    opts.onProgress?.(3);
-    await this.ensureSupabaseRoleClaimIfNeeded(initialToken);
-    const token = (await getFirebaseIdToken()) || initialToken;
-
-    // Optimize image size before validation/upload when compress !== false
-    const originalSizeBytes = file.size;
-    const shouldCompress = opts.compress !== false;
-    const processed = shouldCompress
-      ? await compressImageForBucket(file, initialFilename, bucket)
-      : { blob: file, filename: initialFilename, compressed: false };
-
-    const maxBytes = rule.maxSizeMb * 1024 * 1024;
-    if (processed.blob.size > maxBytes) {
-      return {
-        success: false,
-        url: '',
-        filename: processed.filename,
-        sizeBytes: processed.blob.size,
-        originalSizeBytes,
-        provider: 'SUPABASE',
-        errorCode: 'FILE_TOO_LARGE',
-        error: `File exceeds the ${rule.maxSizeMb} MB limit for ${bucket}.`,
-      };
-    }
-
-    const mime = (processed.blob.type || file.type || '').toLowerCase();
-    if (mime && !rule.allowedMimes.includes(mime)) {
-      return {
-        success: false,
-        url: '',
-        filename: processed.filename,
-        sizeBytes: processed.blob.size,
-        provider: 'SUPABASE',
-        errorCode: 'UNSUPPORTED_MIME_TYPE',
-        error: `Unsupported file type '${mime}' for ${bucket}. Allowed: ${rule.allowedMimes.join(', ')}.`,
-      };
-    }
-
-    // Free-plan deduplication: check Firestore if caller already has an identical active file
-    const clientSha256 = await computeFileSha256(processed.blob);
-    const replacePreviousFileId =
-      opts.replacePreviousFileId || extractStorageFileId(opts.previousUrl) || undefined;
+    const params = new URLSearchParams();
+    if (bucket) params.set('bucket', resolveBucket(bucket));
+    if (includeAll) params.set('all', 'true');
 
     try {
-      const formData = new FormData();
-      formData.append('bucket', bucket);
-      formData.append('filename', processed.filename);
-      if (opts.entityId) formData.append('entityId', opts.entityId);
-      if (opts.entityType) formData.append('entityType', opts.entityType);
-      if (replacePreviousFileId) formData.append('replacePreviousFileId', replacePreviousFileId);
-      else if (opts.previousUrl) formData.append('replacePreviousUrl', opts.previousUrl);
-      if (opts.deduplicate === false) formData.append('deduplicate', 'false');
-      if (processed.blob.type) formData.append('mimeType', processed.blob.type);
-      formData.append('file', processed.blob, processed.filename);
-
-      const { status, data } = await this.sendWithProgress(formData, token, opts.onProgress);
-
-      if (status < 200 || status >= 300 || !data?.success || !data?.url) {
-        return {
-          success: false,
-          url: '',
-          filename: processed.filename,
-          sizeBytes: processed.blob.size,
-          originalSizeBytes,
-          provider: 'SUPABASE',
-          errorCode: data?.errorCode || `HTTP_${status}`,
-          error: data?.error || `Supabase upload failed (HTTP ${status}).`,
-        };
-      }
-
-      // Persist file metadata reference in Firestore cleanly
-      await this.persistFileReferenceToFirestore({
-        fileId: data.fileId,
-        ownerId: uid,
-        bucket: data.bucket || bucket,
-        objectPath: data.objectPath,
-        filename: data.filename || processed.filename,
-        mimeType: data.mimeType || processed.blob.type || 'application/octet-stream',
-        sizeBytes: Number(data.sizeBytes || processed.blob.size),
-        sha256: data.sha256 || clientSha256,
-        isPrivate: Boolean(data.isPrivate),
-        entityId: opts.entityId,
-        entityType: opts.entityType,
-        publicUrl: data.publicUrl,
+      const res = await fetch(`/api/storage/files?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
       });
-
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, files: [], error: data.error || 'Could not load files.' };
+      }
       return {
         success: true,
-        fileId: data.fileId,
-        url: data.url,
-        publicUrl: data.publicUrl,
-        signedUrl: data.signedUrl,
-        signedUrlExpiresAt: data.signedUrlExpiresAt,
-        downloadUrl: data.downloadUrl,
-        storageReference: data.storageReference,
-        bucket: data.bucket || bucket,
-        objectPath: data.objectPath,
-        filename: data.filename || processed.filename,
-        folder: data.bucket || bucket,
-        mimeType: data.mimeType || processed.blob.type,
-        sizeBytes: Number(data.sizeBytes || processed.blob.size),
-        originalSizeBytes,
-        compressed: processed.compressed,
-        sha256: data.sha256 || clientSha256,
-        isPrivate: Boolean(data.isPrivate),
-        deduplicated: Boolean(data.deduplicated),
-        provider: 'SUPABASE',
+        files: Array.isArray(data.files) ? data.files : [],
+        usage: data.usage,
       };
-    } catch (err: any) {
-      return {
-        success: false,
-        url: '',
-        filename: processed.filename,
-        sizeBytes: processed.blob.size,
-        originalSizeBytes,
-        provider: 'SUPABASE',
-        errorCode: 'NETWORK_ERROR',
-        error: err?.message || 'Network error while uploading to Supabase Storage.',
-      };
-    }
-  }
-
-  public async replaceFile(
-    previousUrlOrFileId: string | null | undefined,
-    newFile: File | Blob,
-    customFilename?: string,
-    folderOrBucket: EabayStorageFolder = 'application-media',
-    options?: Omit<UploadFileOptions, 'previousUrl' | 'replacePreviousFileId'>
-  ): Promise<UploadResult> {
-    const previousFileId = extractStorageFileId(previousUrlOrFileId) || undefined;
-    const result = await this.uploadFile(newFile, customFilename, folderOrBucket, {
-      ...options,
-      previousUrl: previousUrlOrFileId || undefined,
-      replacePreviousFileId: previousFileId,
-    });
-
-    // Sync Firestore metadata status if previous URL was a direct Supabase public URL
-    if (result.success && previousUrlOrFileId && !previousFileId) {
-      const loc = extractSupabaseLocation(previousUrlOrFileId);
-      if (loc && loc.objectPath !== result.objectPath) {
-        const uid = auth.currentUser?.uid;
-        if (uid) {
-          try {
-            const snap = await getDocs(
-              query(
-                collection(db, 'storage_files'),
-                where('ownerId', '==', uid),
-                where('objectPath', '==', loc.objectPath),
-                limit(10)
-              )
-            );
-            if (!snap.empty) {
-              const batch = writeBatch(db);
-              snap.docs.forEach((d) => batch.update(d.ref, { status: 'REPLACED' }));
-              await batch.commit().catch(() => {});
-            }
-          } catch {
-            // Non-fatal cleanup
-          }
-        }
-      }
-    }
-
-    return result;
-  }
-
-  public async deleteFile(fileIdOrUrl: string): Promise<{ success: boolean; error?: string }> {
-    const fileId = extractStorageFileId(fileIdOrUrl);
-    const supaLoc = extractSupabaseLocation(fileIdOrUrl);
-    const token = await getFirebaseIdToken();
-    if (!token) {
-      return { success: false, error: 'Authentication required to delete files.' };
-    }
-
-    try {
-      if (fileId || (!supaLoc && !fileIdOrUrl.includes('/'))) {
-        const targetId = fileId || fileIdOrUrl;
-        const res = await fetch(`/api/storage/files/${encodeURIComponent(targetId)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          return { success: false, error: data?.error || `Delete failed (HTTP ${res.status}).` };
-        }
-        await updateDoc(doc(db, 'storage_files', targetId), { status: 'DELETED' }).catch(() => {});
-        return { success: true };
-      }
-
-      if (supaLoc) {
-        const res = await fetch('/api/storage/delete-by-url', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            url: fileIdOrUrl,
-            bucket: supaLoc.bucket,
-            objectPath: supaLoc.objectPath,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          const { error } = await supabase.storage.from(supaLoc.bucket).remove([supaLoc.objectPath]);
-          if (error) {
-            return { success: false, error: data?.error || error.message };
-          }
-        }
-
-        const uid = auth.currentUser?.uid;
-        if (uid) {
-          try {
-            const snap = await getDocs(
-              query(
-                collection(db, 'storage_files'),
-                where('ownerId', '==', uid),
-                where('objectPath', '==', supaLoc.objectPath),
-                limit(10)
-              )
-            );
-            if (!snap.empty) {
-              const batch = writeBatch(db);
-              snap.docs.forEach((d) => batch.update(d.ref, { status: 'DELETED' }));
-              await batch.commit().catch(() => {});
-            }
-          } catch {
-            // Non-fatal metadata update
-          }
-        }
-        return { success: true };
-      }
-
-      return { success: false, error: 'Invalid file reference.' };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Network error while deleting file.' };
+    } catch {
+      return { success: false, files: [], error: 'Network error while loading files.' };
     }
   }
 
   public async getSignedUrl(
-    fileIdOrUrl: string,
-    expiresInSeconds = 300
-  ): Promise<{ success: boolean; signedUrl?: string; expiresAt?: number; error?: string }> {
-    const token = await getFirebaseIdToken();
-    if (!token) {
-      return { success: false, error: 'Sign in required to access private files.' };
+    targetOrUrl:
+      | string
+      | {
+          fileId?: string;
+          bucket?: StorageBucketId;
+          objectPath?: string;
+          expiresInSeconds?: number;
+          download?: boolean;
+          filename?: string;
+        },
+    expiresInSeconds = 300,
+    options?: { download?: boolean; filename?: string }
+  ): Promise<{ success: boolean; signedUrl?: string; error?: string }> {
+    if (typeof targetOrUrl === 'string') {
+      if (targetOrUrl.startsWith('/api/local-files/') && !options?.download) {
+        return { success: true, signedUrl: targetOrUrl };
+      }
+      if (targetOrUrl.startsWith('/api/local-files-private/') && targetOrUrl.includes('sig=')) {
+        return { success: true, signedUrl: targetOrUrl };
+      }
+      const loc = extractStorageLocation(targetOrUrl);
+      if (!loc) return { success: true, signedUrl: targetOrUrl };
+      return this.requestSignedUrl({
+        ...loc,
+        expiresInSeconds,
+        download: options?.download,
+        filename: options?.filename,
+      });
     }
+    return this.requestSignedUrl({
+      ...targetOrUrl,
+      expiresInSeconds: targetOrUrl.expiresInSeconds ?? expiresInSeconds,
+      download: targetOrUrl.download ?? options?.download,
+      filename: targetOrUrl.filename ?? options?.filename,
+    });
+  }
 
-    const fileId = extractStorageFileId(fileIdOrUrl);
-    const supaLoc = extractSupabaseLocation(fileIdOrUrl);
+  private async requestSignedUrl(target: {
+    fileId?: string;
+    bucket?: StorageBucketId;
+    objectPath?: string;
+    expiresInSeconds?: number;
+    download?: boolean;
+    filename?: string;
+  }): Promise<{ success: boolean; signedUrl?: string; error?: string }> {
+    const token = await getFirebaseIdToken();
+    if (!token) return { success: false, error: 'Please sign in first.' };
 
     try {
-      if (fileId) {
-        const res = await fetch('/api/storage/signed-url', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ fileId, expiresInSeconds }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.signedUrl) {
-          return { success: false, error: data?.error || `Unable to create signed URL (HTTP ${res.status}).` };
-        }
-        return { success: true, signedUrl: data.signedUrl, expiresAt: data.expiresAt };
+      const res = await fetch('/api/storage/signed-url', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(target),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.signedUrl) {
+        return { success: false, error: data.error || `Could not create file link (${res.status}).` };
       }
-
-      if (supaLoc) {
-        if (!isPrivateSupabaseBucket(supaLoc.bucket)) {
-          const { data } = supabase.storage.from(supaLoc.bucket).getPublicUrl(supaLoc.objectPath);
-          return { success: true, signedUrl: data.publicUrl, expiresAt: Date.now() + 86_400_000 };
-        }
-        const { data, error } = await supabase.storage
-          .from(supaLoc.bucket)
-          .createSignedUrl(supaLoc.objectPath, expiresInSeconds);
-        if (error || !data?.signedUrl) {
-          return { success: false, error: error?.message || 'Unable to generate signed URL.' };
-        }
-        return { success: true, signedUrl: data.signedUrl, expiresAt: Date.now() + expiresInSeconds * 1000 };
-      }
-
-      return { success: true, signedUrl: fileIdOrUrl };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Unable to generate signed URL.' };
+      return { success: true, signedUrl: String(data.signedUrl) };
+    } catch {
+      return { success: false, error: 'Network error while creating file link.' };
     }
   }
 
-  public async listUserFiles(options?: {
-    bucket?: SupabaseBucketId;
-    includeAllAdmin?: boolean;
-  }): Promise<{ files: StorageFileListItem[]; usage?: StorageUsageSummary; error?: string }> {
+  public async fetchProtectedFileBlob(
+    fileUrlOrId: string,
+    explicitFileId?: string
+  ): Promise<{ success: boolean; blob?: Blob; mimeType?: string; filename?: string; error?: string }> {
+    const fileId = explicitFileId || extractStorageFileId(fileUrlOrId);
     const token = await getFirebaseIdToken();
-    if (!token) return { files: [], error: 'Sign in required.' };
+    if (!token) {
+      return { success: false, error: 'Please sign in with an authorized account to view this document.' };
+    }
+
+    // Primary path: authenticated backend proxy by fileId (works reliably in iframes without CORS issues)
+    if (fileId) {
+      try {
+        const res = await fetch(`/api/storage/files/${encodeURIComponent(fileId)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          return {
+            success: false,
+            error: errData.error || `Access denied or file unavailable (HTTP ${res.status}).`,
+          };
+        }
+        const blob = await res.blob();
+        const mimeType = res.headers.get('content-type') || blob.type || 'application/octet-stream';
+        const disp = res.headers.get('content-disposition') || '';
+        const nameMatch = disp.match(/filename="?([^";]+)"?/i);
+        return {
+          success: true,
+          blob,
+          mimeType,
+          filename: nameMatch ? nameMatch[1] : undefined,
+        };
+      } catch {
+        return { success: false, error: 'Network error while fetching protected document.' };
+      }
+    }
+
+    // Fallback: request a fresh short-lived signed URL for older references
+    const signed = await this.getSignedUrl(fileUrlOrId, 300);
+    if (!signed.success || !signed.signedUrl) {
+      return { success: false, error: signed.error || 'Could not resolve secure document URL.' };
+    }
+    try {
+      const headers = signed.signedUrl.startsWith('/api/') ? { Authorization: `Bearer ${token}` } : undefined;
+      const res = await fetch(signed.signedUrl, headers ? { headers } : undefined);
+      if (!res.ok) {
+        return { success: false, error: `Document could not be loaded (HTTP ${res.status}).` };
+      }
+      const blob = await res.blob();
+      return {
+        success: true,
+        blob,
+        mimeType: res.headers.get('content-type') || blob.type || 'application/octet-stream',
+      };
+    } catch {
+      return { success: false, error: 'Browser blocked direct preview; use Open Securely or Download.' };
+    }
+  }
+
+  public async openOrDownloadProtectedFile(
+    fileUrlOrId: string,
+    filename?: string,
+    download = false,
+    explicitFileId?: string
+  ): Promise<{ success: boolean; url?: string; error?: string }> {
+    const fileId = explicitFileId || extractStorageFileId(fileUrlOrId);
+
+    // For downloads, fetch authenticated blob directly so filename + auth work inside sandboxed frames
+    if (download && fileId) {
+      const fetched = await this.fetchProtectedFileBlob(fileUrlOrId, fileId);
+      if (fetched.success && fetched.blob) {
+        const objectUrl = URL.createObjectURL(fetched.blob);
+        try {
+          const anchor = document.createElement('a');
+          anchor.href = objectUrl;
+          anchor.download = filename || fetched.filename || 'document';
+          anchor.rel = 'noopener noreferrer';
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+          return { success: true };
+        } catch {
+          URL.revokeObjectURL(objectUrl);
+          return { success: false, error: 'Unable to trigger file download.' };
+        }
+      }
+      // Fall through to signed URL download if proxy fails
+    }
+
+    const res = await this.getSignedUrl(
+      fileId ? { fileId, expiresInSeconds: 300, download, filename } : fileUrlOrId,
+      300,
+      { download, filename }
+    );
+    if (!res.success || !res.signedUrl) {
+      return { success: false, error: res.error || 'Could not open this file. Please sign in and try again.' };
+    }
+    const signedUrl = res.signedUrl;
+    const isR2Signed = /\.r2\.cloudflarestorage\.com\//i.test(signedUrl);
+    const finalUrl =
+      download && !isR2Signed
+        ? `${signedUrl}${signedUrl.includes('?') ? '&' : '?'}download=1`
+        : signedUrl;
 
     try {
-      const qs = new URLSearchParams();
-      if (options?.bucket) qs.set('bucket', options.bucket);
-      if (options?.includeAllAdmin) qs.set('all', 'true');
-      const res = await fetch(`/api/storage/files${qs.toString() ? `?${qs.toString()}` : ''}`, {
+      const anchor = document.createElement('a');
+      anchor.href = finalUrl;
+      anchor.rel = 'noopener noreferrer';
+      if (download) {
+        anchor.download = filename || 'file';
+      } else {
+        anchor.target = '_blank';
+      }
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return { success: true, url: finalUrl };
+    } catch {
+      return { success: false, error: 'Unable to open file in browser.' };
+    }
+  }
+
+  public async deleteFile(fileIdOrUrl: string): Promise<{ success: boolean; error?: string }> {
+    const loc = extractStorageLocation(fileIdOrUrl);
+    if (loc && !loc.fileId && (loc.bucket || loc.objectPath)) {
+      return this.deleteByLocation(fileIdOrUrl);
+    }
+    const fileId = loc?.fileId || fileIdOrUrl;
+    const token = await getFirebaseIdToken();
+    if (!token) return { success: false, error: 'Please sign in first.' };
+
+    try {
+      const res = await fetch(`/api/storage/files/${encodeURIComponent(fileId)}`, {
+        method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        return { files: [], error: data?.error || `Unable to list files (HTTP ${res.status}).` };
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Could not delete file.' };
       }
-      return { files: data.files || [], usage: data.usage };
-    } catch (err: any) {
-      return { files: [], error: err?.message || 'Unable to list files.' };
+      return { success: true };
+    } catch {
+      return { success: false, error: 'Network error while deleting file.' };
+    }
+  }
+
+  public async deleteByLocation(urlOrRef: string): Promise<{ success: boolean; error?: string }> {
+    const token = await getFirebaseIdToken();
+    if (!token) return { success: false, error: 'Please sign in first.' };
+
+    try {
+      const res = await fetch('/api/storage/delete-by-url', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ url: urlOrRef }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.error || 'Could not delete file.' };
+      }
+      return { success: true };
+    } catch {
+      return { success: false, error: 'Network error while deleting file.' };
     }
   }
 
   public async cleanupUnusedFiles(params: {
-    referencedUrlsOrPaths?: string[];
+    referencedUrlsOrPaths: string[];
     olderThanHours?: number;
     targetOwnerUid?: string;
-  }): Promise<{ success: boolean; deletedCount: number; freedBytes: number; scanned: number; error?: string }> {
+  }): Promise<{ success: boolean; scanned: number; deletedCount: number; freedBytes: number; error?: string }> {
     const token = await getFirebaseIdToken();
-    if (!token) {
-      return { success: false, deletedCount: 0, freedBytes: 0, scanned: 0, error: 'Authentication required.' };
-    }
+    if (!token) return { success: false, scanned: 0, deletedCount: 0, freedBytes: 0, error: 'Please sign in first.' };
 
     try {
       const res = await fetch('/api/storage/cleanup', {
@@ -717,112 +725,31 @@ export class CloudStorageService {
         body: JSON.stringify(params),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
+      if (!res.ok) {
         return {
           success: false,
+          scanned: 0,
           deletedCount: 0,
           freedBytes: 0,
-          scanned: 0,
-          error: data?.error || `Cleanup failed (HTTP ${res.status}).`,
+          error: data.error || 'Cleanup failed.',
         };
       }
       return {
         success: true,
-        deletedCount: Number(data.deletedCount || 0),
-        freedBytes: Number(data.freedBytes || 0),
-        scanned: Number(data.scanned || 0),
+        scanned: data.scanned || 0,
+        deletedCount: data.deletedCount || 0,
+        freedBytes: data.freedBytes || 0,
       };
-    } catch (err: any) {
+    } catch {
       return {
         success: false,
+        scanned: 0,
         deletedCount: 0,
         freedBytes: 0,
-        scanned: 0,
-        error: err?.message || 'Network error during cleanup.',
+        error: 'Network error during cleanup.',
       };
     }
-  }
-
-  /**
-   * Opens or downloads a file. Private Supabase documents resolve via expiring signed URL first,
-   * falling back to authenticated backend stream if needed.
-   */
-  public async openOrDownloadProtectedFile(
-    fileUrl: string,
-    filename?: string,
-    download = false
-  ): Promise<{ success: boolean; error?: string }> {
-    if (!fileUrl) return { success: false, error: 'No file URL available.' };
-
-    // Resolve signed URL if private or /api/storage/files/
-    if (isProtectedStorageUrl(fileUrl)) {
-      const signedRes = await this.getSignedUrl(fileUrl, 300);
-      if (signedRes.success && signedRes.signedUrl) {
-        const a = document.createElement('a');
-        a.href = signedRes.signedUrl;
-        if (download) {
-          a.download = filename || 'eabay-document';
-        } else {
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-        }
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        return { success: true };
-      }
-
-      // Fallback to authenticated binary proxy
-      const token = await getFirebaseIdToken();
-      const headers: Record<string, string> = {};
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      try {
-        const res = await fetch(
-          `${fileUrl}${download ? (fileUrl.includes('?') ? '&download=1' : '?download=1') : ''}`,
-          { method: 'GET', headers }
-        );
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          return {
-            success: false,
-            error: err?.error || signedRes.error || `Access denied or file unavailable (HTTP ${res.status}).`,
-          };
-        }
-
-        const blob = await res.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = objectUrl;
-        if (download) {
-          a.download = filename || 'eabay-document';
-        } else {
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-        }
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objectUrl), download ? 10_000 : 60_000);
-        return { success: true };
-      } catch (err: any) {
-        return { success: false, error: err?.message || signedRes.error || 'Unable to load file.' };
-      }
-    }
-
-    const a = document.createElement('a');
-    a.href = fileUrl;
-    if (download) {
-      a.download = filename || 'eabay-file';
-    } else {
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-    }
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    return { success: true };
   }
 }
 
-export const cloudStorageService = new CloudStorageService();
+export const cloudStorageService = new LocalCloudStorageClient();

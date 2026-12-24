@@ -37,8 +37,8 @@ export const PWAInstallModal: React.FC = () => {
         {/* Header Ribbon */}
         <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 px-6 py-5 flex items-center justify-between text-white relative">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center text-2xl shadow-inner">
-              👑
+            <div className="w-12 h-12 rounded-2xl bg-slate-950/60 backdrop-blur-md border border-white/25 flex items-center justify-center overflow-hidden shadow-inner shrink-0">
+              <img src="/icon.svg" alt="EABAY Logo" className="w-full h-full object-cover" />
             </div>
             <div>
               <div className="flex items-center gap-2">

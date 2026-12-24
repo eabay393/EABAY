@@ -25,5 +25,13 @@ export const jobsEn: Record<string, string> = {
   'jobs.internship': 'Internship',
   'jobs.applyNow': 'Apply Now',
   'jobs.uploadResume': 'Upload Resume / CV',
-  'jobs.coverLetter': 'Cover Letter'
+  'jobs.coverLetter': 'Cover Letter',
+  'jobs.heroTitle': 'Find Your Next Job',
+  'jobs.heroSubtitle': 'Explore open roles from local businesses and employers near you.',
+  'jobs.employerPortal': 'Employer Portal',
+  'jobs.jobAlerts': 'Job Alerts',
+  'jobs.locationPlaceholder': 'City or region',
+  'jobs.myApplications': 'My Applications',
+  'jobs.savedJobs': 'Saved Jobs',
+  'jobs.searchPlaceholder': 'Job title, skill, or company'
 };

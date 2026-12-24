@@ -1,5 +1,5 @@
 import { LanguageSelector } from '../components/LanguageSelector';
-import { EditProfileForm } from '../components/EditProfileForm';
+import { EditProfileForm, type EditProfileFormHandle } from '../components/EditProfileForm';
 import { NotificationCenter } from '../components/notifications/NotificationCenter';
 import { notificationService } from '../lib/notifications/notificationService';
 import { FavoritesView } from '../components/favorites/FavoritesView';
@@ -8,6 +8,9 @@ import { CustomerAddressManager } from '../components/account/CustomerAddressMan
 import { SecurityHub } from '../components/account/SecurityHub';
 import { PrivacyStoryCenter } from '../components/account/PrivacyStoryCenter';
 import { SuperAppProgressTracker } from '../components/account/SuperAppProgressTracker';
+import { ProfileSwitcher } from '../components/account/ProfileSwitcher';
+import { TrustBadge } from '../components/common/TrustBadge';
+import { isRecordVerified, normalizeVerificationStatus, getVerificationBadgeLabel } from '../lib/verificationStatus';
 import { SupportCenter } from '../components/support/SupportCenter';
 import { AboutEabayProject } from '../components/about/AboutEabayProject';
 import { EulaView } from '../components/legal/EulaView';
@@ -16,9 +19,9 @@ import { WalletView } from './WalletView';
 import { SocialMediaSection } from '../components/common/SocialMediaSection';
 import { APP_NAME, APP_VERSION } from '../constants/appInfo';
 import { db } from '../lib/firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, setDoc } from '../lib/firebase';
 import { confirmUserAction } from '../lib/uiFeedback';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { 
   User, MapPin, Receipt, Heart, CreditCard, Bell, Shield, HelpCircle, 
   FileText, LogOut, ChevronRight, Settings, Globe, Package, Briefcase, 
@@ -38,12 +41,12 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useTranslation } from '../lib/i18n';
 import { auth } from '../lib/firebase';
-import { signOut, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
+import { signOut, sendPasswordResetEmail, updateProfile } from '../lib/firebase';
 import { walletService } from '../lib/wallet/walletService';
 import { PartnerRegistrationModal } from '../components/auth/PartnerRegistrationModal';
 
 import { verifyServerAdminAccess } from '../lib/authHeaders';
-import { formatFirebaseAuthError, upsertFirebaseUserProfile } from '../lib/authHelpers';
+import { firebaseSignOutCompletely, updateOwnFirebaseProfile } from '../lib/firebaseAuth';
 
 export const AccountView: React.FC = () => {
   const { 
@@ -67,17 +70,13 @@ export const AccountView: React.FC = () => {
   const [isPartnerModalOpen, setIsPartnerModalOpen] = useState(false);
   const [selectedBizRole, setSelectedBizRole] = useState<'restaurant' | 'seller'>('restaurant');
   const [adminAccessError, setAdminAccessError] = useState<string | null>(null);
+  const editProfileRef = useRef<EditProfileFormHandle | null>(null);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Payments sub-state
-  const [savedCards, setSavedCards] = useState([
-    { id: 'c1', type: 'visa', last4: '4242', exp: '08/28', holder: user?.displayName || 'Cardholder', isDefault: true },
-    { id: 'c2', type: 'mastercard', last4: '8819', exp: '12/26', holder: user?.displayName || 'Cardholder', isDefault: false },
-  ]);
-  const [showAddCardModal, setShowAddCardModal] = useState(false);
-  const [newCardNumber, setNewCardNumber] = useState('');
-  const [newCardExp, setNewCardExp] = useState('');
-  const [newCardCvv, setNewCardCvv] = useState('');
-  const [newCardHolder, setNewCardHolder] = useState(user?.displayName || '');
+  React.useEffect(() => {
+    setHeroImgFailed(false);
+  }, [user?.photoURL]);
 
   // Receipts sub-state
   const [selectedReceiptOrder, setSelectedReceiptOrder] = useState<any | null>(null);
@@ -94,20 +93,18 @@ export const AccountView: React.FC = () => {
     setNameSaveError(null);
     const trimmed = tempName.trim();
     if (!trimmed || !user) return;
-    const firebaseUser = auth.currentUser;
-    if (!firebaseUser) {
-      setNameSaveError('Please sign in with an active Firebase session to update your name.');
-      return;
-    }
     try {
-      const updated = await upsertFirebaseUserProfile(firebaseUser, { displayName: trimmed });
-      await updateProfile(firebaseUser, { displayName: trimmed }).catch(() => {});
-      setUser(updated);
+      const result = await updateOwnFirebaseProfile(user.uid, { fullName: trimmed });
+      if (!result.ok || !result.profile) {
+        setNameSaveError(result.error || 'Could not update your name.');
+        return;
+      }
+      setUser({ ...user, ...result.profile });
       setIsEditingNameModalOpen(false);
       setNameSaveNotice(`Name updated successfully to "${trimmed}".`);
       setTimeout(() => setNameSaveNotice(null), 3500);
     } catch (err: any) {
-      setNameSaveError(formatFirebaseAuthError(err));
+      setNameSaveError(err?.message || 'Could not update your name.');
     }
   };
 
@@ -124,68 +121,35 @@ export const AccountView: React.FC = () => {
   const handleLogout = async () => {
     const confirmed = await confirmUserAction({
       title: 'Sign Out of EABAY',
-      message: 'Are you sure you want to sign out of your account?',
+      message: 'Are you sure you want to sign out? Your session and cached account data will be cleared.',
       confirmLabel: 'Sign Out',
       destructive: true,
     });
     if (confirmed) {
-      await signOut(auth);
+      await firebaseSignOutCompletely();
       setUser(null);
+      setAdminVerification(false, 'VIEWER', null);
       setActiveTab('home');
+      setAuthModalOpen(true);
     }
   };
 
   const persistRoleSwitch = async (nextRole: string, openDashboard = true) => {
     setRoleSwitchError(null);
-    const firebaseUser = auth.currentUser;
-    if (!firebaseUser || !user) {
-      setRoleSwitchError('Please sign in with your Firebase account before switching roles.');
+    if (!user) {
+      setRoleSwitchError('Please sign in first.');
       return;
     }
-    try {
-      const updated = await upsertFirebaseUserProfile(firebaseUser, {
-        role: nextRole,
-        profileCompleted: true,
-        status: nextRole === 'customer' ? 'APPROVED' : 'UNDER_REVIEW',
-      });
-      setUser(updated);
-      if (openDashboard && nextRole !== 'customer') {
-        setActiveTab('business_dashboard');
-      }
-    } catch (err: any) {
-      setRoleSwitchError(formatFirebaseAuthError(err));
+    // Role elevation to admin is blocked server-side; guide business owners to Business Verification
+    if (nextRole === 'admin') {
+      setRoleSwitchError('Administrator accounts can only be assigned by the platform server.');
+      return;
     }
-  };
-
-  const handleAddCard = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCardNumber.trim() || !newCardExp.trim()) return;
-    const cleanNum = newCardNumber.replace(/\s+/g, '');
-    const last4 = cleanNum.slice(-4) || '9999';
-    const newCard = {
-      id: `c_${Date.now()}`,
-      type: cleanNum.startsWith('4') ? 'visa' : 'mastercard',
-      last4,
-      exp: newCardExp.trim(),
-      holder: newCardHolder.trim() || 'Cardholder',
-      isDefault: savedCards.length === 0
-    };
-    setSavedCards(prev => [...prev, newCard]);
-    setNewCardNumber('');
-    setNewCardExp('');
-    setNewCardCvv('');
-    setShowAddCardModal(false);
-  };
-
-  const handleSetDefaultCard = (cardId: string) => {
-    setSavedCards(prev => prev.map(c => ({
-      ...c,
-      isDefault: c.id === cardId
-    })));
-  };
-
-  const handleRemoveCard = (cardId: string) => {
-    setSavedCards(prev => prev.filter(c => c.id !== cardId));
+    if (openDashboard && nextRole !== 'customer') {
+      setActiveTab('business_dashboard');
+    } else {
+      setActiveTab('home');
+    }
   };
 
   if (!user) {
@@ -240,7 +204,7 @@ export const AccountView: React.FC = () => {
         { id: 'edit_profile', label: 'Edit Profile & Details', icon: Edit },
         { id: 'addresses', label: 'Delivery Addresses', icon: MapPin },
         { id: 'favorites', label: 'Saved Favorites', icon: Heart },
-        { id: 'wallet', label: 'EABAY Cash & Digital Card Wallet', icon: Wallet },
+        { id: 'wallet', label: 'EABAY Wallet', icon: Wallet },
         { id: 'payments', label: 'Payment Methods & Cards', icon: CreditCard },
       ]
     },
@@ -249,7 +213,6 @@ export const AccountView: React.FC = () => {
       items: [
         { id: 'orders', label: 'Food & Store Orders', icon: Package },
         { id: 'packages', label: 'Courier & Parcel Deliveries', icon: Box },
-        { id: 'e_digital', label: 'E-Digital (Cards, News & Creators)', icon: Award },
         { id: 'bookings', label: 'Hotel Bookings', icon: BookOpen },
         { id: 'jobs', label: 'Job Applications', icon: Briefcase },
         { id: 'receipts', label: 'Receipts & Tax Invoices', icon: Receipt },
@@ -357,10 +320,6 @@ export const AccountView: React.FC = () => {
       setActiveTab('package');
       return;
     }
-    if (id === 'e_digital' || id === 'digital_cards') {
-      setActiveTab('e_digital');
-      return;
-    }
     if (id === 'bookings') {
       setActiveTab('hotels');
       return;
@@ -408,10 +367,17 @@ export const AccountView: React.FC = () => {
             </h2>
           </div>
           <button
-            onClick={() => setActiveSection('menu')}
-            className="text-xs font-bold text-slate-500 hover:text-slate-800 px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors"
+            disabled={profileSaving}
+            onClick={async () => {
+              if (activeSection === 'edit_profile' && editProfileRef.current) {
+                const ok = await editProfileRef.current.saveChanges();
+                if (!ok) return;
+              }
+              setActiveSection('menu');
+            }}
+            className="text-xs font-bold text-slate-500 hover:text-slate-800 disabled:opacity-60 px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
           >
-            Done
+            {profileSaving ? 'Saving...' : 'Done'}
           </button>
         </div>
         
@@ -447,7 +413,9 @@ export const AccountView: React.FC = () => {
           )}
 
           {/* 5. EDIT PROFILE */}
-          {activeSection === 'edit_profile' && <EditProfileForm />}
+          {activeSection === 'edit_profile' && (
+            <EditProfileForm ref={editProfileRef} onSavingChange={setProfileSaving} />
+          )}
 
           {/* 6. ADDRESSES */}
           {activeSection === 'addresses' && (
@@ -535,140 +503,29 @@ export const AccountView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Saved Cards Header */}
-              <div className="flex items-center justify-between">
+              {/* Verified Hosted Payment Gateways */}
+              <div className="p-6 bg-white rounded-2xl border border-slate-200 space-y-4">
                 <div>
-                  <h3 className="text-base font-black text-slate-900">Saved Cards & Payment Methods</h3>
-                  <p className="text-xs text-slate-500">Manage your cards and default payment options</p>
+                  <h3 className="text-base font-black text-slate-900">Verified Payment Methods</h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    For your security, EABAY never stores raw card numbers or CVV codes. All online payments run directly on verified hosted checkout pages.
+                  </p>
                 </div>
-                <button
-                  onClick={() => setShowAddCardModal(true)}
-                  className="px-4 py-2 bg-[#0F172A] hover:bg-[#1E293B] text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors shadow-sm"
-                >
-                  <Plus className="w-4 h-4" /> Add Card
-                </button>
-              </div>
-
-              {/* Saved Cards List */}
-              <div className="space-y-3">
-                {savedCards.map((card) => (
-                  <div 
-                    key={card.id}
-                    className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center font-black text-slate-700 uppercase text-xs border border-slate-200">
-                        {card.type === 'visa' ? 'VISA' : 'MC'}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-black text-sm text-slate-900">•••• {card.last4}</span>
-                          {card.isDefault && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">
-                              Default
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-xs text-slate-400 block mt-0.5">Expires {card.exp} • {card.holder}</span>
-                      </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {[
+                    { name: 'Chapa (Ethiopia)', desc: 'Telebirr, CBE Birr, Awash & Cards (ETB / USD)' },
+                    { name: 'Flutterwave (Pan-African)', desc: 'Cards, MTN MoMo, M-Pesa & Bank Transfers' },
+                    { name: 'Paystack', desc: 'Cards, Instant EFT & QR (ZA / NG / GH / KE)' },
+                    { name: 'PayFast (South Africa)', desc: 'Cards & Instant EFT (ZAR)' },
+                    { name: 'Manual Bank Transfer', desc: 'Upload payment proof for server verification' },
+                  ].map((gw) => (
+                    <div key={gw.name} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="font-bold text-slate-900">{gw.name}</div>
+                      <div className="text-slate-500 mt-0.5">{gw.desc}</div>
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      {!card.isDefault && (
-                        <button
-                          onClick={() => handleSetDefaultCard(card.id)}
-                          className="px-3 py-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
-                        >
-                          Set Default
-                        </button>
-                      )}
-                      <button
-                        onClick={() => handleRemoveCard(card.id)}
-                        className="px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Supported Regional Gateways */}
-              <div className="p-5 bg-white rounded-2xl border border-slate-100 space-y-3">
-                <span className="text-xs font-black uppercase text-slate-400 tracking-wider">Supported Payment Rails</span>
-                <p className="text-xs text-slate-600">
-                  Direct store bank transfers, Telebirr, CBE Birr, M-Pesa, FNB eWallet, Cash on Delivery, and EABAY Cash are active for launch. Automated online card gateways will be enabled after post-launch verification.
-                </p>
-              </div>
-
-              {/* Add Card Modal */}
-              {showAddCardModal && (
-                <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-                  <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <h4 className="font-black text-slate-900">Add Payment Card</h4>
-                      <button onClick={() => setShowAddCardModal(false)} className="text-slate-400 hover:text-slate-600 font-black">✕</button>
-                    </div>
-                    <form onSubmit={handleAddCard} className="space-y-4">
-                      <div>
-                        <label className="text-xs font-black text-slate-700 block mb-1">Cardholder Name</label>
-                        <input
-                          type="text"
-                          required
-                          value={newCardHolder}
-                          onChange={(e) => setNewCardHolder(e.target.value)}
-                          placeholder="Name on card"
-                          className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs font-black text-slate-700 block mb-1">Card Number</label>
-                        <input
-                          type="text"
-                          required
-                          maxLength={19}
-                          value={newCardNumber}
-                          onChange={(e) => setNewCardNumber(e.target.value)}
-                          placeholder="4000 1234 5678 9010"
-                          className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-xs font-black text-slate-700 block mb-1">Expiry Date</label>
-                          <input
-                            type="text"
-                            required
-                            maxLength={5}
-                            value={newCardExp}
-                            onChange={(e) => setNewCardExp(e.target.value)}
-                            placeholder="MM/YY"
-                            className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-xs font-black text-slate-700 block mb-1">CVV / CVC</label>
-                          <input
-                            type="password"
-                            required
-                            maxLength={4}
-                            value={newCardCvv}
-                            onChange={(e) => setNewCardCvv(e.target.value)}
-                            placeholder="•••"
-                            className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="submit"
-                        className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-sm font-black transition-colors shadow-md mt-2"
-                      >
-                        Save Card Securely
-                      </button>
-                    </form>
-                  </div>
+                  ))}
                 </div>
-              )}
+              </div>
             </div>
           )}
 
@@ -911,8 +768,13 @@ export const AccountView: React.FC = () => {
         
         <div className="max-w-3xl mx-auto relative z-10 flex items-center gap-4">
           <div className="w-20 h-20 bg-white rounded-full flex items-center justify-center border-4 border-white/20 shadow-xl overflow-hidden shrink-0">
-            {user.photoURL ? (
-              <img src={user.photoURL} alt={user.displayName || 'User'} className="w-full h-full object-cover" />
+            {user.photoURL && !heroImgFailed ? (
+              <img
+                src={user.photoURL}
+                alt={user.displayName || 'User'}
+                onError={() => setHeroImgFailed(true)}
+                className="w-full h-full object-cover"
+              />
             ) : (
               <span className="text-3xl font-black text-[#0F172A]">
                 {(user.displayName?.trim() || user.email?.charAt(0) || 'U').charAt(0).toUpperCase()}
@@ -921,8 +783,15 @@ export const AccountView: React.FC = () => {
           </div>
           <div className="text-white">
             <div className="flex items-center gap-2.5 mb-1 flex-wrap">
-              <h1 className="text-2xl font-black font-display text-white">
-                {user.displayName?.trim() || 'Valued User'}
+              <h1 className="text-2xl font-black font-display text-white flex items-center gap-1.5">
+                <span>{user.displayName?.trim() || 'Valued User'}</span>
+                <TrustBadge
+                  type="CUSTOMER"
+                  status={user.verificationStatus || user.status}
+                  isVerified={user.isVerified}
+                  iconOnly
+                  size="md"
+                />
               </h1>
               <button
                 onClick={() => {
@@ -945,9 +814,33 @@ export const AccountView: React.FC = () => {
 
             <p className="text-emerald-400 font-bold text-sm">{user.email}</p>
             <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 bg-white/10 rounded-lg text-xs font-black uppercase tracking-wider backdrop-blur-sm flex-wrap">
-              <span>{user.role} Account</span>
+              <span>{user.activeRole || user.role} Account</span>
+              {(() => {
+                const rawStatus = user.verificationStatus || user.status;
+                const verified = isRecordVerified(rawStatus, user.isVerified);
+                const canonical = normalizeVerificationStatus(rawStatus, user.isVerified);
+                if (verified) {
+                  return (
+                    <>
+                      <span className="w-1 h-1 rounded-full bg-emerald-400"></span>
+                      <span className="text-emerald-300 flex items-center gap-1">
+                        ✓ Verified
+                      </span>
+                    </>
+                  );
+                }
+                if (canonical !== 'UNVERIFIED') {
+                  return (
+                    <>
+                      <span className="w-1 h-1 rounded-full bg-amber-400"></span>
+                      <span className="text-amber-300">{getVerificationBadgeLabel(canonical)}</span>
+                    </>
+                  );
+                }
+                return null;
+              })()}
               <span className="w-1 h-1 rounded-full bg-emerald-400"></span>
-              <span className="text-emerald-300 lowercase font-medium">{currencySymbol}{userWallet.balance.toFixed(2)} cash</span>
+              <span className="text-emerald-300 lowercase font-medium">{currencySymbol}{Number(userWallet?.balance ?? 0).toFixed(2)} cash</span>
               <span className="w-1 h-1 rounded-full bg-amber-400"></span>
               <span className="text-amber-300 font-bold flex items-center gap-1">
                 <Crown className="w-3 h-3 text-amber-400" />
@@ -961,6 +854,9 @@ export const AccountView: React.FC = () => {
       {/* Main List */}
       <div className="max-w-3xl mx-auto px-4 -mt-16 relative z-20 space-y-5">
         
+        {/* Multi-Role Profile Switcher (Single Firebase UID) */}
+        <ProfileSwitcher variant="panel" />
+
         {/* WhatsApp Store & Support Desk */}
         <div className="bg-white rounded-3xl p-5 shadow-sm border border-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
@@ -996,7 +892,7 @@ export const AccountView: React.FC = () => {
         <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-slate-400">Active Role & Portal Switcher</span>
-            <span className="text-xs font-bold text-emerald-600">Active: {user.role.toUpperCase()}</span>
+            <span className="text-xs font-bold text-emerald-600">Active: {String(user.activeRole || user.role || 'customer').toUpperCase()}</span>
           </div>
           {roleSwitchError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">

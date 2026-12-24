@@ -20,16 +20,22 @@ export const MobileHeader: React.FC = () => {
   const { t } = useTranslation(language);
 
   const [unreadCount, setUnreadCount] = useState(0);
+  const [avatarBroken, setAvatarBroken] = useState(false);
+
+  React.useEffect(() => {
+    setAvatarBroken(false);
+  }, [user?.photoURL]);
 
   React.useEffect(() => {
     const updateCount = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const count = notificationService.getUnreadCount(user?.uid || 'current-user', user?.role);
       setUnreadCount(count);
     };
     updateCount();
-    const timer = setInterval(updateCount, 2500);
+    const timer = setInterval(updateCount, 60000);
     return () => clearInterval(timer);
-  }, [user]);
+  }, [user?.uid, user?.role]);
 
   const cartItemCount = cart.reduce((total, item) => total + item.quantity, 0);
 
@@ -108,8 +114,8 @@ export const MobileHeader: React.FC = () => {
             aria-label="My Profile"
             title={user.displayName ? `Signed in as ${user.displayName}` : 'My Profile'}
           >
-            {user.photoURL ? (
-              <img src={user.photoURL} alt="" className="w-full h-full object-cover" />
+            {user.photoURL && !avatarBroken ? (
+              <img src={user.photoURL} alt={user.displayName || 'Profile'} className="w-full h-full object-cover" onError={() => setAvatarBroken(true)} />
             ) : (
               <span>{(user.displayName?.trim() || 'U').charAt(0).toUpperCase()}</span>
             )}

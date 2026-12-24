@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Users, Store, ShoppingBag, Truck, Bed, Settings, Briefcase, Printer, 
   Package, UtensilsCrossed, FileText, CreditCard, RefreshCcw, DollarSign, 
@@ -11,6 +11,8 @@ import { AdminLogsDashboard } from './AdminLogsDashboard';
 import { AdminOverview } from './AdminOverview';
 import { AdminVerificationHub } from '../../components/admin/AdminVerificationHub';
 import { AdminSellers } from '../../components/admin/AdminSellers';
+import { AdminUsersPanel } from '../../components/admin/AdminUsersPanel';
+import { AdminSettingsPanel } from '../../components/admin/AdminSettingsPanel';
 import { AdminNotificationsPanel } from '../../components/admin/AdminNotificationsPanel';
 import { AdminReviewsModerationPanel } from '../../components/admin/AdminReviewsModerationPanel';
 import { AdminPromotionsPanel } from '../../components/admin/AdminPromotionsPanel';
@@ -27,23 +29,27 @@ import { AdminSupportPanel } from '../../components/admin/AdminSupportPanel';
 import { AdminAnalyticsPanel } from '../../components/admin/AdminAnalyticsPanel';
 import { AdminReportsPanel } from '../../components/admin/AdminReportsPanel';
 import { AdminStoragePanel } from '../../components/admin/AdminStoragePanel';
-import { signOut } from 'firebase/auth';
-import { auth } from '../../lib/firebase';
+import { AdminDeliveryVerificationPanel } from '../../components/admin/AdminDeliveryVerificationPanel';
+import { AdminMerchantPaymentsPanel } from '../../components/admin/AdminMerchantPaymentsPanel';
+import { firebaseSignOutCompletely } from '../../lib/firebaseAuth';
+import { executeAdminVerificationAction } from '../../lib/adminVerificationService';
 
 const SIDEBAR_ITEMS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'payments', label: 'Payments', icon: CreditCard },
+  { id: 'seller_payment_settings', label: 'Seller Payment Management', icon: ShieldCheck },
   { id: 'providers', label: 'Payment Providers', icon: Settings },
   { id: 'ledger', label: 'Financial Ledger', icon: BookOpen },
   { id: 'settlements', label: 'Settlements', icon: DollarSign },
   { id: 'refunds', label: 'Refunds', icon: RefreshCcw },
   { id: 'fee_config', label: 'Platform Fees', icon: Sliders },
   { id: 'reconciliation', label: 'Reconciliation', icon: ShieldAlert },
-  { id: 'customers', label: 'Customers', icon: Users },
-  { id: 'restaurants', label: 'Restaurants', icon: Store },
-  { id: 'sellers', label: 'Sellers', icon: ShoppingBag },
-  { id: 'riders', label: 'Riders', icon: Truck },
-  { id: 'hotels', label: 'Hotels', icon: Bed },
+  { id: 'all_users', label: 'All Users', icon: Users },
+  { id: 'customers', label: 'Customer Management', icon: Users },
+  { id: 'riders', label: 'Delivery Driver Management', icon: Truck },
+  { id: 'restaurants', label: 'Restaurant Management', icon: Store },
+  { id: 'sellers', label: 'Shop Management', icon: ShoppingBag },
+  { id: 'hotels', label: 'Hotel Management', icon: Bed },
   { id: 'service_providers', label: 'Service Providers', icon: Settings },
   { id: 'job_posters', label: 'Job Posters', icon: Briefcase },
   { id: 'printing_partners', label: 'Printing Partners', icon: Printer },
@@ -66,9 +72,9 @@ const SIDEBAR_ITEMS = [
   { id: 'support_tickets', label: 'Support Tickets', icon: LifeBuoy },
   { id: 'reports', label: 'Reports', icon: FileText },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { id: 'verification', label: 'Verification & Trust', icon: ShieldCheck },
+  { id: 'verification', label: 'Document Verification', icon: ShieldCheck },
   { id: 'audit_logs', label: 'Audit Logs', icon: Shield },
-  { id: 'storage_management', label: 'Supabase Storage', icon: HardDrive },
+  { id: 'storage_management', label: 'File Storage', icon: HardDrive },
   { id: 'languages', label: 'Languages', icon: Languages },
   { id: 'system_settings', label: 'System Settings', icon: Settings },
 ];
@@ -86,12 +92,25 @@ export const AdminDashboard: React.FC = () => {
     hotelBookings = [], 
     jobs = [], 
     products = [],
+    menuItems = [],
+    jobApplications = [],
+    syncCatalogFromFirestore,
+    updateRestaurantStatus,
+    updateHotel,
     currentLocation 
   } = useAppStore();
 
   const [activeSection, setActiveSection] = useState('overview');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [tableSearch, setTableSearch] = useState('');
+  const [quickActionNote, setQuickActionNote] = useState('');
+  const [quickActionError, setQuickActionError] = useState('');
+
+  useEffect(() => {
+    if (isAdminVerified) {
+      syncCatalogFromFirestore().catch(() => {});
+    }
+  }, [isAdminVerified]);
 
   const currencySymbol = currentLocation?.countryCode === 'ZA' ? 'R' : currentLocation?.countryCode === 'GB' ? '£' : '$';
 
@@ -102,9 +121,11 @@ export const AdminDashboard: React.FC = () => {
   const safeBookings = hotelBookings || [];
   const safeJobs = jobs || [];
   const safeProducts = products || [];
+  const safeMenuItems = menuItems || [];
+  const safeJobApplications = jobApplications || [];
 
-  const handleLogout = () => {
-    signOut(auth);
+  const handleLogout = async () => {
+    await firebaseSignOutCompletely();
     setActiveTab('home');
   };
 
@@ -192,7 +213,27 @@ export const AdminDashboard: React.FC = () => {
 
   const renderContent = () => {
     if (activeSection === 'overview') return <AdminOverview />;
-    if (activeSection === 'payments') return <AdminPaymentsPanel />;
+    if (activeSection === 'payments') {
+      return (
+        <div className="space-y-6">
+          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-black text-emerald-900">Need to inspect seller bank/voucher configurations?</p>
+              <p className="text-[11px] text-emerald-700">View Bank Transfer, Shop2Shop, Kazang, Flash Voucher, Cash status and config errors for every restaurant and shop.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSection('seller_payment_settings')}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer shrink-0"
+            >
+              Open Seller Payment Management →
+            </button>
+          </div>
+          <AdminPaymentsPanel />
+        </div>
+      );
+    }
+    if (activeSection === 'seller_payment_settings') return <AdminMerchantPaymentsPanel />;
     if (activeSection === 'providers') return <AdminProvidersPanel />;
     if (activeSection === 'ledger') return <AdminLedgerPanel />;
     if (activeSection === 'settlements') return <AdminSettlementsPanel />;
@@ -216,20 +257,182 @@ export const AdminDashboard: React.FC = () => {
       return <AdminPromotionsPanel />;
     }
 
+    if (activeSection === 'all_users') {
+      return (
+        <AdminUsersPanel
+          title="All Users"
+          subtitle="Complete user directory across all profiles synced from Firebase Firestore"
+        />
+      );
+    }
+
+    if (activeSection === 'customers') {
+      return (
+        <AdminUsersPanel
+          title="Customer Management"
+          subtitle="Customer profiles synced from Firebase Firestore with verification controls"
+          roleFilter={['customer']}
+          emptyMessage="No customer accounts found in Firestore yet."
+        />
+      );
+    }
+
+    if (activeSection === 'riders') {
+      return (
+        <div className="space-y-8">
+          <AdminDeliveryVerificationPanel />
+          <AdminUsersPanel
+            title="Registered Rider User Accounts"
+            subtitle="All user accounts with the rider role in Firebase Firestore"
+            roleFilter={['rider']}
+            emptyMessage="No rider accounts registered yet."
+          />
+        </div>
+      );
+    }
+
+    if (activeSection === 'service_providers' || activeSection === 'services') {
+      return (
+        <AdminUsersPanel
+          title="Service Providers"
+          subtitle="Registered digital & field service partners"
+          roleFilter={['service', 'service_provider']}
+          emptyMessage="No service provider accounts registered yet."
+        />
+      );
+    }
+
+    if (activeSection === 'job_posters') {
+      return (
+        <AdminUsersPanel
+          title="Job Posters & Employers"
+          subtitle="Registered employer accounts posting opportunities"
+          roleFilter={['employer']}
+          emptyMessage="No employer accounts registered yet."
+        />
+      );
+    }
+
+    if (activeSection === 'printing_partners' || activeSection === 'printing') {
+      return (
+        <AdminUsersPanel
+          title="Printing Partners"
+          subtitle="Registered printing & publishing service partners"
+          roleFilter={['printing', 'printer']}
+          emptyMessage="No printing partner accounts registered yet."
+        />
+      );
+    }
+
     if (activeSection === 'restaurants') {
-      return renderGenericTable(
-        'Registered Restaurants',
-        `Managing ${safeRestaurants.length} active dining partners`,
-        ['Restaurant Name', 'Cuisine', 'Rating', 'Location', 'Status'],
-        safeRestaurants.map(r => [
-          r.name || 'Unnamed Restaurant',
-          r.cuisine?.join(', ') || 'General',
-          `★ ${(r.rating || 0).toFixed(1)} (${r.reviewCount || 0})`,
-          r.location?.address || r.location?.city || 'Central City',
-          <span key={r.id} className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-            {r.isOpen ? 'OPEN' : 'CLOSED'}
-          </span>
-        ])
+      const handleQuickRestaurantAction = async (r: any, action: 'APPROVE' | 'REJECT' | 'SUSPEND') => {
+        setQuickActionNote('');
+        setQuickActionError('');
+        const reason =
+          action === 'REJECT'
+            ? 'Application rejected during admin review. Please resubmit clear documents.'
+            : action === 'SUSPEND'
+              ? 'Restaurant suspended by administrator.'
+              : 'Approved by administrator.';
+        const res = await executeAdminVerificationAction({
+          businessId: r.id,
+          businessType: 'RESTAURANT',
+          businessName: r.name || r.id,
+          ownerId: r.ownerId,
+          email: r.email,
+          documents: Array.isArray(r.verificationDocuments) ? r.verificationDocuments : undefined,
+          action,
+          reason,
+          adminUid: user?.uid,
+        });
+        if (res.ok) {
+          updateRestaurantStatus(r.id, res.status as any, {
+            skipRemoteWrite: res.firestoreSaved,
+            reviewedAt: res.reviewedAt,
+          });
+          setQuickActionNote(`${r.name} → ${res.status}${res.warning ? ` (${res.warning})` : ''}`);
+        } else {
+          setQuickActionError(res.error || 'Could not update restaurant.');
+        }
+      };
+
+      return (
+        <div className="space-y-4">
+          {quickActionError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-800">
+              {quickActionError}
+            </div>
+          )}
+          {quickActionNote && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800">
+              {quickActionNote}
+            </div>
+          )}
+          {renderGenericTable(
+            'Registered Restaurants',
+            `Managing ${safeRestaurants.length} dining partners with live approval controls`,
+            ['Restaurant Name', 'Owner / Email', 'City', 'Approval Status', 'Store', 'Actions'],
+            safeRestaurants.map(r => {
+              const status = String(r.status || (r.isOpen ? 'APPROVED' : 'UNDER_REVIEW'));
+              return [
+                r.name || 'Unnamed Restaurant',
+                (r as any).ownerName || r.email || '—',
+                r.city || r.location?.city || '—',
+                <span
+                  key={`st-${r.id}`}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
+                    status === 'APPROVED'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : status === 'REJECTED' || status === 'SUSPENDED'
+                        ? 'bg-red-100 text-red-800'
+                        : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {status.replace(/_/g, ' ')}
+                </span>,
+                <span key={`op-${r.id}`} className="text-xs font-bold text-slate-600">
+                  {r.isOpen ? 'OPEN' : 'CLOSED'}
+                </span>,
+                <div key={`act-${r.id}`} className="flex items-center gap-1.5">
+                  {status !== 'APPROVED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleQuickRestaurantAction(r, 'APPROVE')}
+                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                  )}
+                  {status !== 'REJECTED' && status !== 'APPROVED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleQuickRestaurantAction(r, 'REJECT')}
+                      className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg text-[10px] font-black cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                  )}
+                  {status === 'APPROVED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleQuickRestaurantAction(r, 'SUSPEND')}
+                      className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-[10px] font-black cursor-pointer"
+                    >
+                      Suspend
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('verification')}
+                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[10px] font-bold cursor-pointer"
+                  >
+                    Review
+                  </button>
+                </div>
+              ];
+            })
+          )}
+        </div>
       );
     }
 
@@ -271,19 +474,112 @@ export const AdminDashboard: React.FC = () => {
     }
 
     if (activeSection === 'hotels') {
-      return renderGenericTable(
-        'Hotels & Accommodations',
-        `Managing ${safeHotels.length} verified stays & properties`,
-        ['Hotel Name', 'City', 'Stars', 'Address', 'Status'],
-        safeHotels.map(h => [
-          h.name || 'Unnamed Property',
-          h.location?.city || 'Central City',
-          `${'★'.repeat(Math.min(5, Math.max(1, h.starRating || 3)))}`,
-          h.location?.address || 'Central District',
-          <span key={h.id} className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-            {h.status || 'ACTIVE'}
-          </span>
-        ])
+      const handleQuickHotelAction = async (h: any, action: 'APPROVE' | 'REJECT' | 'SUSPEND') => {
+        setQuickActionNote('');
+        setQuickActionError('');
+        const reason =
+          action === 'REJECT'
+            ? 'Hotel application rejected during admin review.'
+            : action === 'SUSPEND'
+              ? 'Hotel suspended by administrator.'
+              : 'Approved by administrator.';
+        const res = await executeAdminVerificationAction({
+          businessId: h.id,
+          businessType: 'HOTEL',
+          businessName: h.name || h.id,
+          ownerId: h.ownerId,
+          email: h.email,
+          documents: Array.isArray(h.verificationDocuments) ? h.verificationDocuments : undefined,
+          action,
+          reason,
+          adminUid: user?.uid,
+        });
+        if (res.ok) {
+          updateHotel(
+            h.id,
+            {
+              status: res.status as any,
+              isVerified: res.isVerified,
+              isPublished: res.isVerified,
+              reviewedAt: res.reviewedAt,
+              ...(res.status === 'APPROVED' && res.reviewedAt ? { approvedAt: res.reviewedAt } : {}),
+            } as any,
+            { skipRemoteWrite: res.firestoreSaved }
+          );
+          setQuickActionNote(`${h.name} → ${res.status}${res.warning ? ` (${res.warning})` : ''}`);
+        } else {
+          setQuickActionError(res.error || 'Could not update hotel.');
+        }
+      };
+
+      return (
+        <div className="space-y-4">
+          {quickActionError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-800">
+              {quickActionError}
+            </div>
+          )}
+          {quickActionNote && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800">
+              {quickActionNote}
+            </div>
+          )}
+          {renderGenericTable(
+            'Hotel Management',
+            `Managing ${safeHotels.length} stays & hospitality properties`,
+            ['Hotel Name', 'City', 'Stars', 'Status', 'Actions'],
+            safeHotels.map(h => {
+              const status = String(h.status || 'PENDING').toUpperCase();
+              const isApproved = status === 'APPROVED' || status === 'VERIFIED';
+              return [
+                h.name || 'Unnamed Property',
+                h.location?.city || '—',
+                `${'★'.repeat(Math.min(5, Math.max(1, h.starRating || 3)))}`,
+                <span
+                  key={`hst-${h.id}`}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
+                    isApproved
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : status === 'REJECTED' || status === 'SUSPENDED'
+                        ? 'bg-red-100 text-red-800'
+                        : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {status.replace(/_/g, ' ')}
+                </span>,
+                <div key={`hact-${h.id}`} className="flex items-center gap-1.5">
+                  {!isApproved && (
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickHotelAction(h, 'APPROVE')}
+                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                  )}
+                  {!isApproved && status !== 'REJECTED' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickHotelAction(h, 'REJECT')}
+                      className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg text-[10px] font-black cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                  )}
+                  {isApproved && (
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickHotelAction(h, 'SUSPEND')}
+                      className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-[10px] font-black cursor-pointer"
+                    >
+                      Suspend
+                    </button>
+                  )}
+                </div>,
+              ];
+            })
+          )}
+        </div>
       );
     }
 
@@ -320,6 +616,45 @@ export const AdminDashboard: React.FC = () => {
           </span>
         ])
       );
+    }
+
+    if (activeSection === 'food_menus') {
+      return renderGenericTable(
+        'Restaurant Food Menus',
+        `Viewing ${safeMenuItems.length} menu items across registered restaurants`,
+        ['Item Name', 'Category', 'Price', 'Restaurant ID', 'Availability'],
+        safeMenuItems.map(m => [
+          m.name || 'Menu Item',
+          m.category || 'General',
+          `${currencySymbol}${(m.price || 0).toFixed(2)}`,
+          m.restaurantId || '—',
+          <span key={m.id} className={`px-2.5 py-1 rounded-full text-xs font-bold ${m.isAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
+            {m.isAvailable ? 'AVAILABLE' : 'UNAVAILABLE'}
+          </span>
+        ])
+      );
+    }
+
+    if (activeSection === 'groceries') {
+      const groceryItems = safeProducts.filter(p => String(p.category || '').toLowerCase().includes('grocer'));
+      return renderGenericTable(
+        'Grocery Products',
+        `Viewing ${groceryItems.length} grocery catalog listings`,
+        ['Product Name', 'Price', 'Stock', 'Shop ID', 'Status'],
+        groceryItems.map(p => [
+          p.name || 'Grocery Item',
+          `${currencySymbol}${(p.salePrice || p.price || 0).toFixed(2)}`,
+          `${p.stockQuantity ?? 0} in stock`,
+          p.shopId || '—',
+          <span key={p.id} className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+            {p.status || 'ACTIVE'}
+          </span>
+        ])
+      );
+    }
+
+    if (activeSection === 'applications') {
+      return <AdminVerificationHub />;
     }
 
     if (activeSection === 'products') {
@@ -371,23 +706,11 @@ export const AdminDashboard: React.FC = () => {
       return <AdminStoragePanel />;
     }
 
-    const currentModule = SIDEBAR_ITEMS.find(i => i.id === activeSection);
-    const moduleLabel = currentModule?.label || 'Administration Module';
-    
-    return (
-      <div className="flex flex-col items-center justify-center p-12 text-center h-[70vh] bg-white rounded-3xl border border-slate-100 shadow-sm">
-        <div className="w-20 h-20 bg-slate-100 rounded-full flex items-center justify-center mb-6">
-          <Settings className="w-10 h-10 text-slate-400" />
-        </div>
-        <h2 className="text-2xl font-black text-slate-900 mb-2 font-display">{moduleLabel}</h2>
-        <p className="text-slate-500 max-w-sm mb-6">
-          The {moduleLabel} administration panel is connected and actively monitoring system records.
-        </p>
-        <span className="px-4 py-2 bg-emerald-50 text-emerald-700 text-xs font-bold rounded-xl border border-emerald-200">
-          Module Online • Zero System Exceptions
-        </span>
-      </div>
-    );
+    if (activeSection === 'system_settings') {
+      return <AdminSettingsPanel />;
+    }
+
+    return <AdminOverview />;
   };
 
   return (

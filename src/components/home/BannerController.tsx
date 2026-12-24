@@ -28,14 +28,18 @@ export interface AfricanBundle {
 
 export type DetectedCountryMode = 'ET' | 'ZA';
 
+let hasAutoDetectedCountry = false;
+
 export interface BannerControllerProps {
   hideBundles?: boolean;
   bundlesOnly?: boolean;
+  disableAutoDetect?: boolean;
 }
 
 export const BannerController: React.FC<BannerControllerProps> = ({
   hideBundles = false,
-  bundlesOnly = false
+  bundlesOnly = false,
+  disableAutoDetect = false
 }) => {
   const { 
     currentLocation, 
@@ -87,12 +91,12 @@ export const BannerController: React.FC<BannerControllerProps> = ({
     return 'ZA';
   }, []);
 
-  // Detect location via GPS Coordinates or IP
-  const detectLocation = useCallback(async () => {
+  // Detect location via IP automatically on mount; use browser GPS only when user clicks detect
+  const detectLocation = useCallback(async (useGps: boolean = false) => {
     setIsDetecting(true);
 
-    // 1. Try Browser Coordinates first (if permission granted or available)
-    if (typeof window !== 'undefined' && navigator.geolocation) {
+    // 1. Try Browser Coordinates only on explicit user action (avoids slow prompt/timeout on homepage load)
+    if (useGps && typeof window !== 'undefined' && navigator.geolocation) {
       try {
         const position = await new Promise<GeolocationPosition>((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, {
@@ -180,18 +184,18 @@ export const BannerController: React.FC<BannerControllerProps> = ({
     setIsDetecting(false);
   }, [resolveCountryFromCoordinates, setLocation, setLanguage]);
 
-  // Initial auto-detection check on mount
+  // Initial auto-detection check on mount (runs at most once, IP-only, non-blocking)
   useEffect(() => {
-    // If coordinates already present in store, identify country source
     if (currentLocation?.latitude && currentLocation?.longitude) {
       const country = resolveCountryFromCoordinates(currentLocation.latitude, currentLocation.longitude);
       setActiveCountry(country);
       setDetectionSource('GPS');
-    } else {
-      // Run light IP check
-      detectLocation();
+      return;
     }
-  }, [currentLocation?.latitude, currentLocation?.longitude, resolveCountryFromCoordinates, detectLocation]);
+    if (disableAutoDetect || hasAutoDetectedCountry) return;
+    hasAutoDetectedCountry = true;
+    void detectLocation(false);
+  }, [currentLocation?.latitude, currentLocation?.longitude, resolveCountryFromCoordinates, detectLocation, disableAutoDetect]);
 
   // Manual country toggle handler (Allows instant testing between Ethiopia and South Africa)
   const handleCountryToggle = (mode: DetectedCountryMode) => {
@@ -442,7 +446,7 @@ export const BannerController: React.FC<BannerControllerProps> = ({
 
               <button
                 type="button"
-                onClick={detectLocation}
+                onClick={() => void detectLocation(true)}
                 disabled={isDetecting}
                 className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 transition-colors disabled:opacity-50 cursor-pointer"
                 title="Re-detect location via GPS coordinates or IP"

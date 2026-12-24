@@ -1,274 +1,220 @@
 {
   "entities": {
-    "User": {
-      "title": "User",
-      "description": "User profile containing authentication, personal identity, and super-app role information.",
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public/owner user profile for EABAY accounts without storing private credentials.",
       "type": "object",
       "properties": {
-        "email": { "type": "string", "description": "User email address", "maxLength": 254 },
-        "displayName": { "type": "string", "description": "User public display name", "maxLength": 150 },
-        "photoURL": { "type": "string", "description": "Profile picture URL" },
-        "phone": { "type": "string", "description": "Contact telephone or WhatsApp number", "maxLength": 30 },
-        "role": {
-          "type": "string",
-          "description": "Super-app access role (admin privileges are managed separately in /admins)",
-          "enum": ["customer", "restaurant", "restaurant_owner", "seller", "rider", "service", "service_provider", "employer", "hotel", "hotel_manager", "printing", "printer"]
-        },
-        "createdAt": { "type": "number", "description": "Epoch timestamp of account registration" }
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "country": { "type": "string", "maxLength": 80 },
+        "accountType": { "type": "string", "enum": ["customer", "business"] },
+        "role": { "type": "string", "enum": ["customer", "restaurant", "restaurant_owner", "seller", "rider", "service", "service_provider", "employer", "hotel", "hotel_manager", "printing", "printer"] },
+        "status": { "type": "string", "maxLength": 40 },
+        "profileCompleted": { "type": "boolean" },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "businessType": { "type": "string", "maxLength": 80 },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "isOpen": { "type": "boolean" },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "preferredLanguage": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       },
-      "required": ["email", "displayName", "role"]
+      "required": ["uid"]
     },
-    "PrivateUserPII": {
-      "title": "PrivateUserPII",
-      "description": "Isolated PII subcollection document (/users/{userId}/private/info) strictly readable and writable only by the owner or verified admin.",
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Private PII document strictly accessible to the owner or verified admin.",
       "type": "object",
       "properties": {
         "email": { "type": "string", "maxLength": 254 },
         "phone": { "type": "string", "maxLength": 40 },
         "whatsapp": { "type": "string", "maxLength": 40 },
-        "country": { "type": "string", "maxLength": 100 },
-        "region": { "type": "string", "maxLength": 120 },
-        "city": { "type": "string", "maxLength": 120 },
-        "address": { "type": "string", "maxLength": 300 },
+        "address": { "type": "string", "maxLength": 500 },
         "updatedAt": { "type": "number" }
       }
     },
-    "PublicUserCard": {
-      "title": "PublicUserCard",
-      "description": "Non-sensitive public profile display snippet (/users/{userId}/public/card).",
+    "UserBusinessPrivate": {
+      "title": "UserBusinessPrivate",
+      "description": "Private business verification record for a business owner.",
       "type": "object",
       "properties": {
-        "displayName": { "type": "string", "maxLength": 150 },
-        "photoURL": { "type": "string", "maxLength": 2048 }
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "location": { "type": "string", "maxLength": 240 },
+        "country": { "type": "string", "maxLength": 80 },
+        "countryCode": { "type": "string", "maxLength": 8 },
+        "verificationStatus": { "type": "string", "maxLength": 40 }
       }
-    },
-    "Restaurant": {
-      "title": "Restaurant",
-      "description": "Restaurant and culinary merchant business listing on EABAY.",
-      "type": "object",
-      "properties": {
-        "ownerId": { "type": "string", "description": "UID of restaurant owner", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "name": { "type": "string", "description": "Restaurant establishment name", "maxLength": 150 },
-        "countryCode": { "type": "string", "description": "ISO 2-letter country code" },
-        "status": { "type": "string", "enum": ["APPLICATION_RECEIVED", "UNDER_REVIEW", "APPROVED", "REJECTED", "SUSPENDED"] },
-        "createdAt": { "type": "number", "description": "Creation timestamp" }
-      },
-      "required": ["ownerId", "name", "countryCode", "status"]
     },
     "Shop": {
       "title": "Shop",
-      "description": "Retail or grocery merchant listing on EABAY.",
+      "description": "Marketplace shop listing.",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string", "description": "UID of shop owner", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "name": { "type": "string", "description": "Shop name", "maxLength": 150 },
-        "countryCode": { "type": "string", "description": "ISO 2-letter country code" },
-        "status": { "type": "string", "enum": ["APPLICATION_RECEIVED", "UNDER_REVIEW", "APPROVED", "REJECTED", "SUSPENDED"] },
-        "createdAt": { "type": "number", "description": "Creation timestamp" }
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 }
       },
-      "required": ["ownerId", "name", "countryCode", "status"]
-    },
-    "MenuItem": {
-      "title": "MenuItem",
-      "description": "Restaurant menu item owned by a restaurant.",
-      "type": "object",
-      "properties": {
-        "restaurantId": { "type": "string", "description": "Parent restaurant ID", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "name": { "type": "string", "description": "Item name", "maxLength": 200 },
-        "price": { "type": "number", "description": "Unit price" }
-      },
-      "required": ["restaurantId", "name", "price"]
+      "required": ["ownerId"]
     },
     "Product": {
       "title": "Product",
-      "description": "Shop or grocery catalog product owned by a shop.",
+      "description": "Marketplace product listing.",
       "type": "object",
       "properties": {
-        "shopId": { "type": "string", "description": "Parent shop ID", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "name": { "type": "string", "description": "Product name", "maxLength": 200 },
-        "price": { "type": "number", "description": "Unit price" }
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sellerId": { "type": "string", "maxLength": 128 },
+        "shopId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 }
       },
-      "required": ["shopId", "name", "price"]
+      "required": ["ownerId"]
     },
-    "Order": {
-      "title": "Order",
-      "description": "Customer purchase order for food, groceries, or marketplace goods.",
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "Restaurant listing.",
       "type": "object",
       "properties": {
-        "customerId": { "type": "string", "description": "UID of purchasing customer", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "restaurantId": { "type": "string", "description": "Identifier of the restaurant merchant" },
-        "shopId": { "type": "string", "description": "Identifier of the shop merchant" },
-        "status": { "type": "string", "enum": ["NEW", "ACCEPTED", "PREPARING", "PROCESSING", "READY_FOR_PICKUP", "RIDER_ASSIGNED", "PICKED_UP", "ON_THE_WAY", "DELIVERED", "CANCELLED"] },
-        "paymentStatus": { "type": "string", "enum": ["PENDING", "PAYMENT_REQUIRED", "PENDING_COD", "PAYMENT_SUBMITTED", "PAID", "FAILED", "VERIFIED", "PAYMENT_VERIFIED", "PAYMENT_REJECTED", "REFUND_REQUIRED", "REFUNDED"] },
-        "totalAmount": { "type": "number", "description": "Authoritative order total" },
-        "currency": { "type": "string", "description": "Currency code" },
-        "createdAt": { "type": "number", "description": "Order creation timestamp" }
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 }
       },
-      "required": ["customerId", "status", "totalAmount", "currency"]
-    },
-    "CardOrder": {
-      "title": "CardOrder",
-      "description": "Custom digital or printed card order.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "description": "UID of ordering customer" },
-        "trackingCode": { "type": "string", "description": "Card order tracking code" },
-        "cardType": { "type": "string", "enum": ["DIGITAL_FREE", "PHYSICAL_PRINT"] },
-        "totalAmount": { "type": "number", "description": "Authoritative total" },
-        "currency": { "type": "string", "enum": ["USD", "ZAR"] },
-        "paymentStatus": { "type": "string" }
-      },
-      "required": ["userId", "trackingCode", "cardType", "currency"]
-    },
-    "PackageOrder": {
-      "title": "PackageOrder",
-      "description": "Express courier package delivery record.",
-      "type": "object",
-      "properties": {
-        "customerId": { "type": "string", "description": "Sender customer UID" },
-        "riderId": { "type": "string", "description": "Assigned courier UID" },
-        "status": { "type": "string", "enum": ["CREATED", "PICKUP_SCHEDULED", "RIDER_ASSIGNED", "PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED", "FAILED"] },
-        "price": { "type": "number", "description": "Delivery price" },
-        "currency": { "type": "string", "description": "Currency" }
-      },
-      "required": ["customerId", "status", "price", "currency"]
-    },
-    "Review": {
-      "title": "Review",
-      "description": "Customer rating and review comment.",
-      "type": "object",
-      "properties": {
-        "targetType": { "type": "string" },
-        "targetId": { "type": "string" },
-        "customerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "customerName": { "type": "string", "maxLength": 150 },
-        "rating": { "type": "number" },
-        "comment": { "type": "string", "maxLength": 2000 },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["customerId", "rating"]
-    },
-    "Favorite": {
-      "title": "Favorite",
-      "description": "Customer bookmarked merchant or item.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "targetType": { "type": "string" },
-        "targetId": { "type": "string" },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["userId", "targetId"]
-    },
-    "Notification": {
-      "title": "Notification",
-      "description": "User notification payload.",
-      "type": "object",
-      "properties": {
-        "recipientId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "type": { "type": "string" },
-        "read": { "type": "boolean" },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["type"]
-    },
-    "Payment": {
-      "title": "Payment",
-      "description": "Server-controlled payment transaction record.",
-      "type": "object",
-      "properties": {
-        "orderId": { "type": "string" },
-        "customerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "gateway": { "type": "string" },
-        "currency": { "type": "string" },
-        "amount": { "type": "number" },
-        "status": { "type": "string", "enum": ["PENDING", "PENDING_CASH_COLLECTION", "PENDING_MANUAL_VERIFICATION", "SUCCESSFUL", "VERIFICATION_FAILED", "FAILED", "PAYMENT_REQUIRED", "PAYMENT_SUBMITTED", "PAYMENT_VERIFIED", "PAYMENT_REJECTED", "REFUND_REQUIRED", "REFUNDED"] },
-        "reference": { "type": "string" },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["orderId", "customerId", "currency", "amount", "status"]
-    },
-    "StorageFileReference": {
-      "title": "StorageFileReference",
-      "description": "Persistent Firestore metadata reference for a file stored in Supabase Storage.",
-      "type": "object",
-      "properties": {
-        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "bucket": { "type": "string", "enum": ["product-images", "restaurant-images", "business-banners", "profile-images", "application-media", "private-documents", "payment-receipts", "verification-documents", "printing-files"] },
-        "objectPath": { "type": "string", "maxLength": 512 },
-        "filename": { "type": "string", "maxLength": 200 },
-        "mimeType": { "type": "string", "maxLength": 100 },
-        "sizeBytes": { "type": "number" },
-        "sha256": { "type": "string", "maxLength": 128 },
-        "isPrivate": { "type": "boolean" },
-        "entityId": { "type": "string", "maxLength": 128 },
-        "entityType": { "type": "string", "maxLength": 64 },
-        "publicUrl": { "type": "string", "maxLength": 1024 },
-        "status": { "type": "string", "enum": ["ACTIVE", "REPLACED", "DELETED"] },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["ownerId", "bucket", "objectPath", "filename", "mimeType", "sizeBytes", "isPrivate", "status", "createdAt"]
-    },
-    "Teacher": {
-      "title": "Teacher",
-      "description": "Registered language instructor profile for E-Digital Language School.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "fullName": { "type": "string", "maxLength": 150 },
-        "title": { "type": "string", "maxLength": 150 },
-        "bio": { "type": "string", "maxLength": 2000 },
-        "verified": { "type": "boolean" },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["userId", "fullName"]
-    },
-    "TeacherReview": {
-      "title": "TeacherReview",
-      "description": "Student rating and review for a language instructor.",
-      "type": "object",
-      "properties": {
-        "teacherId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "studentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "studentName": { "type": "string", "maxLength": 150 },
-        "rating": { "type": "number" },
-        "comment": { "type": "string", "maxLength": 2000 },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["teacherId", "studentId", "rating"]
+      "required": ["ownerId"]
     },
     "MenuCategory": {
       "title": "MenuCategory",
-      "description": "Menu section owned by a restaurant.",
+      "description": "Restaurant menu category.",
       "type": "object",
       "properties": {
-        "restaurantId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-:]+$" },
-        "name": { "type": "string", "maxLength": 120 },
-        "createdAt": { "type": "number" }
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Restaurant menu item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "Hotel": {
+      "title": "Hotel",
+      "description": "Hotel listing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Hotel room listing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "HotelBooking": {
+      "title": "HotelBooking",
+      "description": "Private customer hotel booking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "hotelId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "maxLength": 40 }
       },
-      "required": ["restaurantId", "name"]
+      "required": ["customerId"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["customerId"]
+    },
+    "Package": {
+      "title": "Package",
+      "description": "Courier parcel tracking record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" }
+      },
+      "required": ["userId"]
+    },
+    "NotificationPreference": {
+      "title": "NotificationPreference",
+      "description": "Per-user notification preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "UserFcmToken": {
+      "title": "UserFcmToken",
+      "description": "FCM push registration token owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 1000 }
+      }
     }
   },
   "firestore": {
-    "/users/{userId}": { "schema": "User", "description": "User profiles indexed by Firebase Auth UID" },
-    "/users/{userId}/private/{docId}": { "schema": "PrivateUserPII", "description": "Strict owner-only PII subcollection (phone, WhatsApp, address, email)" },
-    "/users/{userId}/public/{docId}": { "schema": "PublicUserCard", "description": "Public non-PII user display snippet" },
-    "/restaurants/{restaurantId}": { "schema": "Restaurant", "description": "Culinary merchant listings" },
-    "/shops/{shopId}": { "schema": "Shop", "description": "Retail and grocery shop listings" },
+    "/users/{userId}": { "schema": "UserProfile", "description": "User profiles" },
+    "/users/{userId}/private/info": { "schema": "UserPrivateInfo", "description": "Private user PII" },
+    "/users/{userId}/private/business": { "schema": "UserBusinessPrivate", "description": "Private business verification record" },
+    "/shops/{shopId}": { "schema": "Shop", "description": "Marketplace shops" },
+    "/products/{productId}": { "schema": "Product", "description": "Marketplace products" },
+    "/restaurants/{restaurantId}": { "schema": "Restaurant", "description": "Restaurants" },
     "/menuCategories/{categoryId}": { "schema": "MenuCategory", "description": "Restaurant menu categories" },
     "/menuItems/{itemId}": { "schema": "MenuItem", "description": "Restaurant menu items" },
-    "/products/{productId}": { "schema": "Product", "description": "Shop products" },
-    "/orders/{orderId}": { "schema": "Order", "description": "Customer orders and live tracking state" },
-    "/card_orders/{orderId}": { "schema": "CardOrder", "description": "Custom digital/print card orders" },
-    "/packages/{packageId}": { "schema": "PackageOrder", "description": "Courier package deliveries" },
-    "/reviews/{reviewId}": { "schema": "Review", "description": "Ratings and community feedback" },
-    "/teachers/{teacherId}": { "schema": "Teacher", "description": "Language tutors and faculty" },
-    "/teacher_reviews/{reviewId}": { "schema": "TeacherReview", "description": "Paginated student reviews for teachers" },
-    "/favorites/{favoriteId}": { "schema": "Favorite", "description": "User bookmarks and saved entities" },
-    "/notifications/{notificationId}": { "schema": "Notification", "description": "User alerts and notifications" },
-    "/payments/{paymentId}": { "schema": "Payment", "description": "Server-verified payment records" },
-    "/storage_files/{fileId}": { "schema": "StorageFileReference", "description": "Persistent Supabase Storage file metadata and quota tracking references" }
+    "/hotels/{hotelId}": { "schema": "Hotel", "description": "Hotels" },
+    "/rooms/{roomId}": { "schema": "Room", "description": "Hotel rooms" },
+    "/hotelBookings/{bookingId}": { "schema": "HotelBooking", "description": "Customer hotel bookings" },
+    "/orders/{orderId}": { "schema": "Order", "description": "Customer orders" },
+    "/packages/{packageId}": { "schema": "Package", "description": "Courier packages" },
+    "/notifications/{notificationId}": { "schema": "Notification", "description": "User notifications" },
+    "/notificationPreferences/{userId}": { "schema": "NotificationPreference", "description": "Notification preferences" },
+    "/reviews/{reviewId}": { "schema": "Review", "description": "Public reviews" },
+    "/user_fcm_tokens/{tokenId}": { "schema": "UserFcmToken", "description": "User push notification tokens" }
   }
 }

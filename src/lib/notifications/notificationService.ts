@@ -21,7 +21,7 @@ import {
   buildMailtoUrl
 } from './providers';
 import { auth, db } from '../firebase';
-import { collection, doc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, query, where, orderBy, limit, writeBatch } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, query, where, orderBy, limit, writeBatch } from '../firebase';
 
 export interface CreateNotificationParams {
   userId: string;
@@ -71,99 +71,8 @@ export const DEFAULT_PREFERENCES: Omit<NotificationPreferences, 'userId' | 'upda
   }
 };
 
-// Demo seeded notifications for immediate interactive verification
-export const INITIAL_NOTIFICATIONS: EabayNotification[] = [
-  {
-    id: 'notif-demo-1',
-    userId: 'current-user',
-    role: 'customer',
-    type: 'ORDER_ON_THE_WAY',
-    title: 'Order on the Way: #ORD-7892',
-    message: 'Your food order from Burger & Co. is currently en route to your location. Rider Sipho is 5 mins away.',
-    relatedEntityType: 'ORDER',
-    relatedEntityId: 'ORD-7892',
-    actionUrl: '/orders/ORD-7892',
-    priority: 'HIGH',
-    read: false,
-    createdAt: Date.now() - 1000 * 60 * 12, // 12 mins ago
-    updatedAt: Date.now() - 1000 * 60 * 12,
-    locationContext: { city: 'Johannesburg', countryCode: 'ZA' },
-    contactActions: {
-      businessName: 'Burger & Co.',
-      whatsappUrl: 'https://wa.me/27101234567?text=Hi%2C%20regarding%20my%20order%20ORD-7892',
-      phoneUrl: 'tel:+27101234567'
-    },
-    deliveryStatus: {
-      inApp: { channel: 'in_app', status: 'SENT', timestamp: Date.now() - 1000 * 60 * 12 },
-      whatsapp: { channel: 'whatsapp', status: 'OPEN_WHATSAPP', actionUrl: 'https://wa.me/27101234567?text=Hi', timestamp: Date.now() - 1000 * 60 * 12 },
-      email: { channel: 'email', status: 'DEMO_EMAIL', detail: 'Demo Email notification logged.', timestamp: Date.now() - 1000 * 60 * 12 }
-    }
-  },
-  {
-    id: 'notif-demo-2',
-    userId: 'current-user',
-    role: 'customer',
-    type: 'PACKAGE_OUT_FOR_DELIVERY',
-    title: 'Out for Delivery: PKG-829104',
-    message: 'Package PKG-829104 is on the delivery vehicle. Please have your 4-digit security PIN ready for courier verification.',
-    relatedEntityType: 'PACKAGE',
-    relatedEntityId: 'PKG-829104',
-    actionUrl: '/track/package/PKG-829104',
-    priority: 'URGENT',
-    read: false,
-    createdAt: Date.now() - 1000 * 60 * 45, // 45 mins ago
-    updatedAt: Date.now() - 1000 * 60 * 45,
-    locationContext: { city: 'Cape Town', countryCode: 'ZA' },
-    contactActions: {
-      businessName: 'EABAY Courier Express',
-      supportWhatsappUrl: 'https://wa.me/27109876543?text=Inquiry%20PKG-829104'
-    },
-    deliveryStatus: {
-      inApp: { channel: 'in_app', status: 'SENT', timestamp: Date.now() - 1000 * 60 * 45 },
-      sms: { channel: 'sms', status: 'DEMO_SMS', detail: 'Demo SMS: OTP PIN required upon handover.', timestamp: Date.now() - 1000 * 60 * 45 }
-    }
-  },
-  {
-    id: 'notif-demo-3',
-    userId: 'current-user',
-    role: 'customer',
-    type: 'PRINTING_READY',
-    title: 'Print Order Ready: PR-102',
-    message: 'Your documents at QuickPrint City Center have finished printing and binding. Available for collection.',
-    relatedEntityType: 'PRINTING',
-    relatedEntityId: 'PR-102',
-    actionUrl: '/printing/orders/PR-102',
-    priority: 'NORMAL',
-    read: true,
-    createdAt: Date.now() - 1000 * 60 * 180, // 3 hours ago
-    updatedAt: Date.now() - 1000 * 60 * 180,
-    contactActions: {
-      businessName: 'QuickPrint City Center',
-      phoneUrl: 'tel:+27115551234'
-    },
-    deliveryStatus: {
-      inApp: { channel: 'in_app', status: 'SENT', timestamp: Date.now() - 1000 * 60 * 180 }
-    }
-  },
-  {
-    id: 'notif-demo-4',
-    userId: 'current-user',
-    role: 'customer',
-    type: 'PAYMENT_VERIFIED',
-    title: 'Payment Verified: R 345.00',
-    message: 'Your electronic payment was matched and confirmed. Merchant receipt issued.',
-    relatedEntityType: 'PAYMENT',
-    relatedEntityId: 'PAY-4412',
-    actionUrl: '/payments/PAY-4412',
-    priority: 'NORMAL',
-    read: true,
-    createdAt: Date.now() - 1000 * 60 * 60 * 24, // Yesterday
-    updatedAt: Date.now() - 1000 * 60 * 60 * 24,
-    deliveryStatus: {
-      inApp: { channel: 'in_app', status: 'SENT', timestamp: Date.now() - 1000 * 60 * 60 * 24 }
-    }
-  }
-];
+// Start empty so users only see real persisted notifications (no fake demo alerts)
+export const INITIAL_NOTIFICATIONS: EabayNotification[] = [];
 
 class NotificationService {
   private notifications: EabayNotification[] = [...INITIAL_NOTIFICATIONS];
@@ -425,9 +334,9 @@ class NotificationService {
     // Prepend to in-memory list
     this.notifications.unshift(notification);
 
-    // Save to Firestore only when authenticated as the recipient user
+    // Save to Firestore when authenticated (firestore.rules enforces owner or verified admin)
     try {
-      if (db && auth.currentUser && notification.userId === auth.currentUser.uid) {
+      if (db && auth.currentUser) {
         const notifDoc = doc(db, 'notifications', notification.id);
         await setDoc(notifDoc, notification);
       }
@@ -513,30 +422,62 @@ class NotificationService {
   }
 
   /**
-   * Fetch bounded page of user notifications from Firestore (avoids full collection reads)
+   * Fetch bounded page of user notifications from Firestore + backend SQLite backup
    */
-  public async loadUserNotifications(userId: string, maxItems = 30): Promise<EabayNotification[]> {
-    if (!db || !auth.currentUser || auth.currentUser.uid !== userId) {
+  public async loadUserNotifications(userId: string, maxItems = 50): Promise<EabayNotification[]> {
+    if (!auth.currentUser || auth.currentUser.uid !== userId) {
       return this.getNotifications(userId);
     }
+    const clampedLimit = Math.min(50, Math.max(1, maxItems));
+    const collected: EabayNotification[] = [];
+
+    if (db) {
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'notifications'),
+            where('userId', '==', userId),
+            limit(clampedLimit)
+          )
+        );
+        snap.docs.forEach((d) => {
+          collected.push({ id: d.id, ...(d.data() as any) } as EabayNotification);
+        });
+      } catch {
+        // Fallback to backend SQLite notification endpoint below
+      }
+    }
+
     try {
-      const clampedLimit = Math.min(50, Math.max(1, maxItems));
-      const snap = await getDocs(
-        query(
-          collection(db, 'notifications'),
-          where('userId', '==', userId),
-          orderBy('createdAt', 'desc'),
-          limit(clampedLimit)
-        )
-      );
-      const remote = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as EabayNotification));
-      const seen = new Set(remote.map((r) => r.id));
-      const merged = [...remote, ...this.notifications.filter((n) => !seen.has(n.id))];
-      this.notifications = merged;
-      return this.getNotifications(userId);
+      const token = await auth.currentUser.getIdToken();
+      if (token) {
+        const res = await fetch(`/api/notifications/my?limit=${clampedLimit}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.notifications)) {
+            data.notifications.forEach((n: any) => collected.push(n as EabayNotification));
+          }
+        }
+      }
     } catch {
-      return this.getNotifications(userId);
+      // Ignore network errors while merging
     }
+
+    if (collected.length > 0) {
+      const map = new Map<string, EabayNotification>();
+      for (const n of this.notifications) {
+        map.set(n.id, n);
+      }
+      for (const n of collected) {
+        map.set(n.id, { ...(map.get(n.id) || {}), ...n });
+      }
+      this.notifications = Array.from(map.values()).sort(
+        (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+      );
+    }
+    return this.getNotifications(userId);
   }
 
   /**

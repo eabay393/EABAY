@@ -11,7 +11,7 @@ import {
 } from '../../types';
 import { notificationService } from '../notifications/notificationService';
 import { db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, setDoc } from '../firebase';
 
 // Seed demo reviews with rich structured ratings and verified badges across verticals
 export const INITIAL_REVIEWS: Review[] = [

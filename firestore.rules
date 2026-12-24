@@ -1,32 +1,56 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // =========================================================================
-    // Global Security Primitives (Zero-Trust Default Deny)
-    // =========================================================================
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:.]+$');
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:]+$');
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function incoming() {
+      return request.resource.data;
     }
 
-    // Verified Admin: ONLY resolved via verified admin token email OR server/Console-managed /admins/{uid} doc.
-    // Never reads user-editable /users/{uid}.role.
-    function isVerifiedAdmin() {
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email == 'psowbma18@gmail.com' && request.auth.token.email_verified == true) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.get('email_verified', false) == true &&
+          request.auth.token.get('email', '') is string &&
+          request.auth.token.get('email', '').lower() == 'desalegndagu1992@gmail.com'
+        )
       );
     }
 
-    function isValidNonAdminRole(data) {
-      return !('role' in data) || data.role in [
+    function isVerifiedDriver() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/driverProfiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/driverProfiles/$(request.auth.uid)).data.isVerified == true &&
+        get(/databases/$(database)/documents/driverProfiles/$(request.auth.uid)).data.verificationStatus == 'APPROVED';
+    }
+
+    function isValidClientRole(role) {
+      return role in [
         'customer',
         'restaurant',
         'restaurant_owner',
@@ -42,756 +66,756 @@ service cloud.firestore {
       ];
     }
 
-    function noAdminEscalationFlags(data) {
-      return (!('isAdmin' in data) || data.isAdmin == false)
-        && !('adminRole' in data)
-        && !('verifiedAdmin' in data);
+    function isValidUserProfileWrite(data, userId) {
+      return data is map &&
+        (!('uid' in data) || data.uid == userId) &&
+        (!('role' in data) || (data.role is string && isValidClientRole(data.role))) &&
+        (!('activeRole' in data) || (data.activeRole is string && isValidClientRole(data.activeRole))) &&
+        (!('roles' in data) || (data.roles is list && data.roles.size() <= 10)) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 64)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
+        (!('accountType' in data) || (data.accountType in ['customer', 'business'])) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
+        (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 120)) &&
+        (!('businessType' in data) || (data.businessType is string && data.businessType.size() <= 80)) &&
+        (!('businessId' in data) || (data.businessId is string && data.businessId.size() <= 128)) &&
+        (!('restaurantId' in data) || (data.restaurantId is string && data.restaurantId.size() <= 128)) &&
+        (!('shopId' in data) || (data.shopId is string && data.shopId.size() <= 128)) &&
+        (!('hotelId' in data) || (data.hotelId is string && data.hotelId.size() <= 128)) &&
+        (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage.size() <= 16)) &&
+        (!('status' in data) || (data.status is string && data.status.size() <= 40)) &&
+        (!('isVerified' in data) || (data.isVerified is bool)) &&
+        (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus.size() <= 40)) &&
+        (!('approvedAt' in data) || (data.approvedAt is number) || (data.approvedAt is int)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is number) || (data.reviewedAt is int)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 160)) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        (!('driverVerified' in data) || (data.driverVerified is bool)) &&
+        (!('driverVerificationStatus' in data) || (data.driverVerificationStatus is string && data.driverVerificationStatus.size() <= 40)) &&
+        (!('profileCompleted' in data) || (data.profileCompleted is bool)) &&
+        (!('isOpen' in data) || (data.isOpen is bool));
     }
 
-    function isRestaurantOwner(restaurantId) {
-      return restaurantId is string
-        && isValidId(restaurantId)
-        && exists(/databases/$(database)/documents/restaurants/$(restaurantId))
-        && get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
+    function isValidOwnedDoc(data) {
+      return data is map &&
+        'ownerId' in data &&
+        data.ownerId is string &&
+        data.ownerId.size() > 0 &&
+        data.ownerId.size() <= 128;
     }
 
-    function isRestaurantOwnerAfter(restaurantId) {
-      return restaurantId is string
-        && isValidId(restaurantId)
-        && existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId))
-        && getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
+    function isFieldUnchanged(field, inc, ext) {
+      return (!(field in inc) && !(field in ext)) ||
+        ((field in inc) && (field in ext) && inc[field] == ext[field]);
     }
 
-    function isShopOwner(shopId) {
-      return shopId is string
-        && isValidId(shopId)
-        && exists(/databases/$(database)/documents/shops/$(shopId))
-        && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    function isSafeNonAdminUserStatusCreate(data) {
+      return (!('status' in data) || !(data.status in ['APPROVED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('isVerified' in data) || data.isVerified == false) &&
+        (!('verificationStatus' in data) || !(data.verificationStatus in ['APPROVED', 'VERIFIED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('driverVerified' in data) || data.driverVerified == false) &&
+        (!('driverVerificationStatus' in data) || !(data.driverVerificationStatus in ['APPROVED', 'VERIFIED', 'SUSPENDED', 'REJECTED'])) &&
+        !('approvedAt' in data) &&
+        !('reviewedAt' in data) &&
+        !('reviewedBy' in data) &&
+        !('reviewedByName' in data) &&
+        !('rejectionReason' in data);
     }
 
-    function isShopOwnerAfter(shopId) {
-      return shopId is string
-        && isValidId(shopId)
-        && existsAfter(/databases/$(database)/documents/shops/$(shopId))
-        && getAfter(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    function isSafeNonAdminUserStatusUpdate(inc, ext) {
+      return (
+        isFieldUnchanged('status', inc, ext) || (
+          (!('status' in ext) || !(ext.status in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          ('status' in inc) &&
+          inc.status in ['DRAFT', 'PENDING_SUBMISSION', 'PENDING_VERIFICATION', 'APPLICATION_RECEIVED', 'UNDER_REVIEW', 'VERIFICATION_REQUIRED', 'DOCUMENTS_REQUIRED']
+        )
+      ) &&
+      isFieldUnchanged('isVerified', inc, ext) &&
+      (
+        isFieldUnchanged('verificationStatus', inc, ext) || (
+          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          (!('status' in ext) || !(ext.status in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          ('verificationStatus' in inc) &&
+          inc.verificationStatus in ['DRAFT', 'PENDING_SUBMISSION', 'PENDING_VERIFICATION', 'APPLICATION_RECEIVED', 'UNDER_REVIEW', 'VERIFICATION_REQUIRED', 'DOCUMENTS_REQUIRED']
+        )
+      ) &&
+      isFieldUnchanged('driverVerified', inc, ext) &&
+      isFieldUnchanged('driverVerificationStatus', inc, ext) &&
+      isFieldUnchanged('approvedAt', inc, ext) &&
+      isFieldUnchanged('reviewedAt', inc, ext) &&
+      isFieldUnchanged('reviewedBy', inc, ext) &&
+      isFieldUnchanged('reviewedByName', inc, ext) &&
+      isFieldUnchanged('rejectionReason', inc, ext);
     }
 
-    function isValidUserFields(data) {
-      return (!('email' in data) || (data.email is string && data.email.size() <= 254))
-        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150))
-        && (!('name' in data) || (data.name is string && data.name.size() <= 150))
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2048))
-        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 150))
-        && (!('businessType' in data) || (data.businessType is string && data.businessType.size() <= 100))
-        && (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage.size() <= 16))
-        && (!('country' in data) || (data.country is string && data.country.size() <= 100))
-        && (!('region' in data) || (data.region is string && data.region.size() <= 120))
-        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
-        && (!('address' in data) || (data.address is string && data.address.size() <= 300));
+    function isSafeNonAdminBusinessCreate(data) {
+      return (!('status' in data) || !(data.status in ['APPROVED', 'VERIFIED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('verificationStatus' in data) || !(data.verificationStatus in ['APPROVED', 'VERIFIED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('isPublished' in data) || data.isPublished == false) &&
+        (!('isVerified' in data) || data.isVerified == false) &&
+        (!('isOpen' in data) || data.isOpen == false) &&
+        !('approvedAt' in data) &&
+        !('reviewedAt' in data) &&
+        !('reviewedBy' in data) &&
+        !('reviewedByName' in data) &&
+        !('rejectionReason' in data) &&
+        !('verificationNotes' in data) &&
+        !('requestedDocumentsNote' in data);
     }
 
-    function isValidUserPII(data) {
-      return (!('email' in data) || (data.email is string && data.email.size() <= 254))
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
-        && (!('country' in data) || (data.country is string && data.country.size() <= 100))
-        && (!('region' in data) || (data.region is string && data.region.size() <= 120))
-        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
-        && (!('address' in data) || (data.address is string && data.address.size() <= 300));
+    function isSafeNonAdminBusinessUpdate(inc, ext) {
+      return (
+        isFieldUnchanged('status', inc, ext) || (
+          (!('status' in ext) || !(ext.status in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          ('status' in inc) &&
+          inc.status in ['DRAFT', 'PENDING_SUBMISSION', 'PENDING_VERIFICATION', 'APPLICATION_RECEIVED', 'UNDER_REVIEW', 'VERIFICATION_REQUIRED', 'DOCUMENTS_REQUIRED']
+        )
+      ) &&
+      (
+        isFieldUnchanged('verificationStatus', inc, ext) || (
+          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          (!('status' in ext) || !(ext.status in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          ('verificationStatus' in inc) &&
+          inc.verificationStatus in ['DRAFT', 'PENDING_SUBMISSION', 'PENDING_VERIFICATION', 'APPLICATION_RECEIVED', 'UNDER_REVIEW', 'VERIFICATION_REQUIRED', 'DOCUMENTS_REQUIRED']
+        )
+      ) &&
+      (
+        isFieldUnchanged('isPublished', inc, ext) ||
+        (('isPublished' in inc) && inc.isPublished == false)
+      ) &&
+      isFieldUnchanged('isVerified', inc, ext) &&
+      (
+        isFieldUnchanged('isOpen', inc, ext) ||
+        (('isOpen' in inc) && inc.isOpen == false) ||
+        (('status' in ext) && ext.status == 'APPROVED')
+      ) &&
+      isFieldUnchanged('approvedAt', inc, ext) &&
+      isFieldUnchanged('reviewedAt', inc, ext) &&
+      isFieldUnchanged('reviewedBy', inc, ext) &&
+      isFieldUnchanged('reviewedByName', inc, ext) &&
+      isFieldUnchanged('rejectionReason', inc, ext) &&
+      isFieldUnchanged('verificationNotes', inc, ext) &&
+      isFieldUnchanged('requestedDocumentsNote', inc, ext);
     }
 
-    function fieldUnchanged(fieldName) {
-      return (!(fieldName in resource.data) && !(fieldName in request.resource.data))
-        || ((fieldName in resource.data) && (fieldName in request.resource.data) && request.resource.data[fieldName] == resource.data[fieldName]);
+    function isSafeNonAdminPrivateDocCreate(data) {
+      return (!('verificationStatus' in data) || !(data.verificationStatus in ['verified', 'approved', 'suspended', 'rejected', 'VERIFIED', 'APPROVED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('isVerified' in data) || data.isVerified == false) &&
+        (!('publishingEnabled' in data) || data.publishingEnabled == false) &&
+        !('approvedAt' in data) &&
+        !('reviewedAt' in data) &&
+        !('reviewedBy' in data) &&
+        !('reviewedByName' in data) &&
+        !('rejectionReason' in data) &&
+        !('verificationNotes' in data) &&
+        !('requestedDocumentsNote' in data);
     }
 
-    function isNonSettledPaymentStatus(status) {
-      return status in ['PENDING', 'PAYMENT_REQUIRED', 'PAYMENT_SUBMITTED', 'PENDING_COD'];
+    function isSafeNonAdminPrivateDocUpdate(inc, ext) {
+      return (
+        isFieldUnchanged('verificationStatus', inc, ext) || (
+          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['verified', 'approved', 'suspended', 'VERIFIED', 'APPROVED', 'SUSPENDED'])) &&
+          ('verificationStatus' in inc) &&
+          !(inc.verificationStatus in ['verified', 'approved', 'suspended', 'rejected', 'VERIFIED', 'APPROVED', 'SUSPENDED', 'REJECTED'])
+        )
+      ) &&
+      isFieldUnchanged('isVerified', inc, ext) &&
+      (
+        isFieldUnchanged('publishingEnabled', inc, ext) ||
+        (('publishingEnabled' in inc) && inc.publishingEnabled == false)
+      ) &&
+      isFieldUnchanged('approvedAt', inc, ext) &&
+      isFieldUnchanged('reviewedAt', inc, ext) &&
+      isFieldUnchanged('reviewedBy', inc, ext) &&
+      isFieldUnchanged('reviewedByName', inc, ext) &&
+      isFieldUnchanged('rejectionReason', inc, ext) &&
+      isFieldUnchanged('verificationNotes', inc, ext) &&
+      isFieldUnchanged('requestedDocumentsNote', inc, ext);
     }
 
-    function isSettledOrRefundPaymentStatus(status) {
-      return status in ['PAID', 'VERIFIED', 'PAYMENT_VERIFIED', 'REFUNDED'];
+    // -------------------------------------------------------------------------
+    // Admin Registry (read-only for owner check; writes restricted to existing admins)
+    // -------------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isAdmin();
     }
 
-    // =========================================================================
-    // Default Deny Catch-All (No unrestricted access)
-    // =========================================================================
-    match /{document=**} {
-      allow read, write: if false;
-    }
-
-    // =========================================================================
-    // Trusted Admin & Server-Only Idempotency Registries
-    // =========================================================================
-    match /admins/{uid} {
-      allow get: if isOwner(uid) || isVerifiedAdmin();
-      allow list: if isVerifiedAdmin();
-      allow write: if false;
-    }
-
-    match /payment_order_locks/{orderId} {
-      allow read: if isVerifiedAdmin();
-      allow write: if false;
-    }
-
-    match /payment_webhooks/{webhookId} {
-      allow read: if isVerifiedAdmin();
-      allow write: if false;
-    }
-
-    // =========================================================================
-    // Connectivity & Health Probes
-    // =========================================================================
-    match /test/connection {
-      allow get: if true;
-      allow list, write: if false;
-    }
-
-    match /system_health/{testId} {
-      allow read, write: if isVerifiedAdmin();
-    }
-
-    // =========================================================================
-    // Private User Profiles (PII protected; self-promotion to admin blocked)
-    // =========================================================================
+    // -------------------------------------------------------------------------
+    // Users & Isolated Private Subcollections (PII Isolation)
+    // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow get: if isOwner(userId) || isVerifiedAdmin();
-      allow list: if isVerifiedAdmin();
-      allow create: if isOwner(userId)
-        && isValidId(userId)
-        && isValidNonAdminRole(request.resource.data)
-        && noAdminEscalationFlags(request.resource.data)
-        && (!('status' in request.resource.data) || request.resource.data.status in ['APPLICATION_RECEIVED', 'UNDER_REVIEW', 'APPROVED'])
-        && isValidUserFields(request.resource.data);
-      allow update: if isVerifiedAdmin() || (
-        isOwner(userId)
-        && isValidId(userId)
-        && isValidNonAdminRole(request.resource.data)
-        && noAdminEscalationFlags(request.resource.data)
-        && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
-        && fieldUnchanged('createdAt')
-        && (!(resource.data.get('status', '') in ['SUSPENDED', 'REJECTED']) || request.resource.data.get('status', '') == resource.data.get('status', ''))
-        && isValidUserFields(request.resource.data)
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidUserProfileWrite(incoming(), userId) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          (!('role' in incoming()) || incoming().role != 'admin') &&
+          isSafeNonAdminUserStatusCreate(incoming())
+        )
       );
-      allow delete: if isVerifiedAdmin();
+      allow update: if isValidId(userId) && isValidUserProfileWrite(incoming(), userId) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          (!('uid' in incoming()) || !('uid' in existing()) || incoming().uid == existing().uid) &&
+          (!('role' in incoming()) || incoming().role != 'admin') &&
+          isSafeNonAdminUserStatusUpdate(incoming(), existing())
+        )
+      );
+      allow delete: if isValidId(userId) && isAdmin();
 
       match /private/{docId} {
-        allow get, list: if isOwner(userId) || isVerifiedAdmin();
-        allow create, update: if (isOwner(userId) || isVerifiedAdmin())
-          && isValidId(docId)
-          && isValidUserPII(request.resource.data);
-        allow delete: if isOwner(userId) || isVerifiedAdmin();
-      }
-
-      match /public/{docId} {
-        allow get: if isSignedIn();
-        allow list: if false;
-        allow create, update: if (isOwner(userId) || isVerifiedAdmin())
-          && isValidId(docId)
-          && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 150))
-          && (!('photoURL' in request.resource.data) || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 2048));
-        allow delete: if isOwner(userId) || isVerifiedAdmin();
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId) && incoming() is map && (
+          isAdmin() || (
+            isOwner(userId) &&
+            (!('ownerId' in incoming()) || incoming().ownerId == userId) &&
+            isSafeNonAdminPrivateDocCreate(incoming())
+          )
+        );
+        allow update: if isValidId(userId) && isValidId(docId) && incoming() is map && (
+          isAdmin() || (
+            isOwner(userId) &&
+            (!('ownerId' in incoming()) || incoming().ownerId == userId) &&
+            isSafeNonAdminPrivateDocUpdate(incoming(), existing())
+          )
+        );
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
       }
     }
 
-    // =========================================================================
-    // Public Reference & Catalog Listings
-    // =========================================================================
-    match /countries/{countryCode} {
-      allow get, list: if true;
-      allow write: if isVerifiedAdmin();
+    // -------------------------------------------------------------------------
+    // Public Catalog Collections (Readable by all; Writable only by owner or admin)
+    // -------------------------------------------------------------------------
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId);
+      allow list: if true;
+      allow create: if isValidId(shopId) && isSignedIn() && isValidOwnedDoc(incoming()) && (
+        isAdmin() || (incoming().ownerId == request.auth.uid && isSafeNonAdminBusinessCreate(incoming()))
+      );
+      allow update: if isValidId(shopId) && isSignedIn() && isValidOwnedDoc(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          isSafeNonAdminBusinessUpdate(incoming(), existing())
+        )
+      );
+      allow delete: if isValidId(shopId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isValidId(productId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(productId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(productId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
     match /restaurants/{restaurantId} {
-      allow get, list: if true;
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(restaurantId)
-        && request.resource.data.ownerId == request.auth.uid
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 150))
-        && (!('status' in request.resource.data) || request.resource.data.status in ['APPLICATION_RECEIVED', 'UNDER_REVIEW', 'APPROVED'])
+      allow get: if isValidId(restaurantId);
+      allow list: if true;
+      allow create: if isValidId(restaurantId) && isSignedIn() && isValidOwnedDoc(incoming()) && (
+        isAdmin() || (incoming().ownerId == request.auth.uid && isSafeNonAdminBusinessCreate(incoming()))
       );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(restaurantId)
-        && resource.data.ownerId == request.auth.uid
-        && request.resource.data.ownerId == resource.data.ownerId
-        && fieldUnchanged('createdAt')
-        && (!(resource.data.get('status', '') in ['SUSPENDED', 'REJECTED']) || request.resource.data.get('status', '') == resource.data.get('status', ''))
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 150))
+      allow update: if isValidId(restaurantId) && isSignedIn() && isValidOwnedDoc(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          isSafeNonAdminBusinessUpdate(incoming(), existing())
+        )
       );
-      allow delete: if isVerifiedAdmin();
+      allow delete: if isValidId(restaurantId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
-    match /shops/{shopId} {
-      allow get, list: if true;
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(shopId)
-        && request.resource.data.ownerId == request.auth.uid
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 150))
-        && (!('status' in request.resource.data) || request.resource.data.status in ['APPLICATION_RECEIVED', 'UNDER_REVIEW', 'APPROVED'])
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(shopId)
-        && resource.data.ownerId == request.auth.uid
-        && request.resource.data.ownerId == resource.data.ownerId
-        && fieldUnchanged('createdAt')
-        && (!(resource.data.get('status', '') in ['SUSPENDED', 'REJECTED']) || request.resource.data.get('status', '') == resource.data.get('status', ''))
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 150))
-      );
-      allow delete: if isVerifiedAdmin();
-    }
-
-    // Menu Categories: Separate create/update; update strictly checks existing resource.data + immutability
     match /menuCategories/{categoryId} {
-      allow get, list: if true;
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(categoryId)
-        && 'restaurantId' in request.resource.data
-        && (isRestaurantOwner(request.resource.data.restaurantId) || isRestaurantOwnerAfter(request.resource.data.restaurantId))
-        && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 120))
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(categoryId)
-        && (
-          ('restaurantId' in resource.data && isRestaurantOwner(resource.data.restaurantId)) ||
-          (!('restaurantId' in resource.data) && 'ownerId' in resource.data && resource.data.ownerId == request.auth.uid)
-        )
-        && fieldUnchanged('restaurantId')
-        && fieldUnchanged('ownerId')
-        && fieldUnchanged('createdAt')
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 120))
-      );
-      allow delete: if isVerifiedAdmin() || (
-        isSignedIn()
-        && (
-          ('restaurantId' in resource.data && isRestaurantOwner(resource.data.restaurantId)) ||
-          (!('restaurantId' in resource.data) && 'ownerId' in resource.data && resource.data.ownerId == request.auth.uid)
-        )
-      );
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isValidId(categoryId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(categoryId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(categoryId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
-    // Menu Items: Separate create/update; update strictly authorizes against existing resource.data and locks parent/owner fields
     match /menuItems/{itemId} {
-      allow get, list: if true;
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(itemId)
-        && 'restaurantId' in request.resource.data
-        && (isRestaurantOwner(request.resource.data.restaurantId) || isRestaurantOwnerAfter(request.resource.data.restaurantId))
-        && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200))
-        && (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0))
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isValidId(itemId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(itemId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(itemId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    match /hotels/{hotelId} {
+      allow get: if isValidId(hotelId);
+      allow list: if true;
+      allow create: if isValidId(hotelId) && isSignedIn() && isValidOwnedDoc(incoming()) && (
+        isAdmin() || (incoming().ownerId == request.auth.uid && isSafeNonAdminBusinessCreate(incoming()))
       );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(itemId)
-        && (
-          ('restaurantId' in resource.data && isRestaurantOwner(resource.data.restaurantId)) ||
-          (!('restaurantId' in resource.data) && 'ownerId' in resource.data && resource.data.ownerId == request.auth.uid)
-        )
-        && fieldUnchanged('restaurantId')
-        && fieldUnchanged('ownerId')
-        && fieldUnchanged('createdAt')
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200))
-        && (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0))
-      );
-      allow delete: if isVerifiedAdmin() || (
-        isSignedIn()
-        && (
-          ('restaurantId' in resource.data && isRestaurantOwner(resource.data.restaurantId)) ||
-          (!('restaurantId' in resource.data) && 'ownerId' in resource.data && resource.data.ownerId == request.auth.uid)
+      allow update: if isValidId(hotelId) && isSignedIn() && isValidOwnedDoc(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          isSafeNonAdminBusinessUpdate(incoming(), existing())
         )
       );
+      allow delete: if isValidId(hotelId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
-    // Products: Separate create/update; update strictly authorizes against existing resource.data + trusted parent shopId
-    match /products/{productId} {
-      allow get, list: if true;
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(productId)
-        && 'shopId' in request.resource.data
-        && (isShopOwner(request.resource.data.shopId) || isShopOwnerAfter(request.resource.data.shopId))
-        && (!('sellerId' in request.resource.data) || request.resource.data.sellerId == request.auth.uid)
-        && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == request.auth.uid)
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200))
-        && (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0))
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(productId)
-        && (
-          ('shopId' in resource.data && isShopOwner(resource.data.shopId)) ||
-          (!('shopId' in resource.data) && (
-            ('sellerId' in resource.data && resource.data.sellerId == request.auth.uid) ||
-            ('ownerId' in resource.data && resource.data.ownerId == request.auth.uid)
-          ))
-        )
-        && fieldUnchanged('shopId')
-        && fieldUnchanged('sellerId')
-        && fieldUnchanged('ownerId')
-        && fieldUnchanged('createdAt')
-        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 200))
-        && (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0))
-      );
-      allow delete: if isVerifiedAdmin() || (
-        isSignedIn()
-        && (
-          ('shopId' in resource.data && isShopOwner(resource.data.shopId)) ||
-          (!('shopId' in resource.data) && (
-            ('sellerId' in resource.data && resource.data.sellerId == request.auth.uid) ||
-            ('ownerId' in resource.data && resource.data.ownerId == request.auth.uid)
-          ))
-        )
-      );
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId);
+      allow list: if true;
+      allow create: if isValidId(roomId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(roomId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(roomId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
-    match /productCategories/{categoryId} {
-      allow get, list: if true;
-      allow write: if isVerifiedAdmin();
-    }
-
-    match /promotions/{promotionId} {
-      allow get, list: if true;
-      allow write: if isVerifiedAdmin();
-    }
-
-    match /coupons/{couponId} {
-      allow get, list: if true;
-      allow write: if isVerifiedAdmin();
-    }
-
-    // =========================================================================
-    // Public Reviews & Community Content (Immutable authorship/target/rating bounds)
-    // =========================================================================
-    match /reviews/{reviewId} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
-        && isValidId(reviewId)
-        && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && (!('comment' in request.resource.data) || (request.resource.data.comment is string && request.resource.data.comment.size() <= 2000));
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(reviewId)
-        && resource.data.customerId == request.auth.uid
-        && request.resource.data.customerId == resource.data.customerId
-        && fieldUnchanged('targetId')
-        && fieldUnchanged('targetType')
-        && fieldUnchanged('orderId')
-        && fieldUnchanged('verified')
-        && fieldUnchanged('createdAt')
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && (!('comment' in request.resource.data) || (request.resource.data.comment is string && request.resource.data.comment.size() <= 2000))
-      );
-      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
-    }
-
-    match /restaurantReviews/{reviewId} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
-        && isValidId(reviewId)
-        && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5;
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(reviewId)
-        && resource.data.customerId == request.auth.uid
-        && request.resource.data.customerId == resource.data.customerId
-        && fieldUnchanged('restaurantId')
-        && fieldUnchanged('orderId')
-        && fieldUnchanged('createdAt')
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-      );
-      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
-    }
-
-    match /productReviews/{reviewId} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
-        && isValidId(reviewId)
-        && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5;
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(reviewId)
-        && resource.data.customerId == request.auth.uid
-        && request.resource.data.customerId == resource.data.customerId
-        && fieldUnchanged('productId')
-        && fieldUnchanged('shopId')
-        && fieldUnchanged('orderId')
-        && fieldUnchanged('createdAt')
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-      );
-      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.customerId == request.auth.uid);
-    }
-
-    match /teachers/{teacherId} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
-        && isValidId(teacherId)
-        && request.resource.data.userId == request.auth.uid
-        && (!('verified' in request.resource.data) || request.resource.data.verified == false)
-        && (!('fullName' in request.resource.data) || (request.resource.data.fullName is string && request.resource.data.fullName.size() <= 150))
-        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 2000));
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(teacherId)
-        && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == resource.data.userId
-        && fieldUnchanged('createdAt')
-        && (!('verified' in request.resource.data) || request.resource.data.verified == resource.data.get('verified', false))
-        && (!('fullName' in request.resource.data) || (request.resource.data.fullName is string && request.resource.data.fullName.size() <= 150))
-        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 2000))
-      );
-      allow delete: if isVerifiedAdmin();
-    }
-
-    match /teacher_reviews/{reviewId} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
-        && isValidId(reviewId)
-        && request.resource.data.studentId == request.auth.uid
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && (!('comment' in request.resource.data) || (request.resource.data.comment is string && request.resource.data.comment.size() <= 2000));
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(reviewId)
-        && resource.data.studentId == request.auth.uid
-        && request.resource.data.studentId == resource.data.studentId
-        && fieldUnchanged('teacherId')
-        && fieldUnchanged('createdAt')
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && (!('comment' in request.resource.data) || (request.resource.data.comment is string && request.resource.data.comment.size() <= 2000))
-      );
-      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
-    }
-
-    match /edigital_news/{postId} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
-        && isValidId(postId)
-        && request.resource.data.authorId == request.auth.uid
-        && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200))
-        && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 5000));
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(postId)
-        && resource.data.authorId == request.auth.uid
-        && request.resource.data.authorId == resource.data.authorId
-        && fieldUnchanged('createdAt')
-        && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200))
-        && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 5000))
-      );
-      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.authorId == request.auth.uid);
-    }
-
-    // =========================================================================
-    // Private Orders, Courier Packages, Notifications & User Preferences
-    // =========================================================================
+    // -------------------------------------------------------------------------
+    // Orders & Hotel Bookings (Scoped to customer, owning merchant, or admin)
+    // -------------------------------------------------------------------------
     match /orders/{orderId} {
-      allow read: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.riderId == request.auth.uid ||
-          ('restaurantId' in resource.data && isRestaurantOwner(resource.data.restaurantId)) ||
-          ('shopId' in resource.data && isShopOwner(resource.data.shopId))
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().userId == request.auth.uid ||
+        existing().merchantOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.customerId == request.auth.uid ||
+        resource.data.merchantOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(orderId) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          incoming().customerId == request.auth.uid &&
+          (!('paymentStatus' in incoming()) || !(incoming().paymentStatus in ['PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_VERIFIED', 'VERIFIED']))
         )
       );
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(orderId)
-        && request.resource.data.customerId == request.auth.uid
-        && (!('paymentStatus' in request.resource.data) || isNonSettledPaymentStatus(request.resource.data.paymentStatus))
-        && (!('totalAmount' in request.resource.data) || (request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0))
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(orderId)
-        && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.riderId == request.auth.uid ||
-          ('restaurantId' in resource.data && isRestaurantOwner(resource.data.restaurantId)) ||
-          ('shopId' in resource.data && isShopOwner(resource.data.shopId))
-        )
-        && request.resource.data.customerId == resource.data.customerId
-        && fieldUnchanged('restaurantId')
-        && fieldUnchanged('shopId')
-        && fieldUnchanged('items')
-        && fieldUnchanged('subtotal')
-        && fieldUnchanged('deliveryFee')
-        && fieldUnchanged('platformFee')
-        && fieldUnchanged('discount')
-        && fieldUnchanged('totalAmount')
-        && fieldUnchanged('total')
-        && fieldUnchanged('currency')
-        && fieldUnchanged('createdAt')
-        && (
-          fieldUnchanged('paymentStatus') ||
-          (!isSettledOrRefundPaymentStatus(resource.data.get('paymentStatus', '')) &&
-           !isSettledOrRefundPaymentStatus(request.resource.data.get('paymentStatus', '')))
+      allow update: if isValidId(orderId) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          existing().merchantOwnerId == request.auth.uid &&
+          isFieldUnchanged('customerId', incoming(), existing()) &&
+          isFieldUnchanged('merchantOwnerId', incoming(), existing())
+        ) || (
+          existing().customerId == request.auth.uid &&
+          incoming().customerId == existing().customerId &&
+          isFieldUnchanged('merchantOwnerId', incoming(), existing()) &&
+          (
+            isFieldUnchanged('paymentStatus', incoming(), existing()) ||
+            !(incoming().paymentStatus in ['PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_VERIFIED', 'VERIFIED'])
+          )
         )
       );
-      allow delete: if isVerifiedAdmin();
+      allow delete: if isValidId(orderId) && isAdmin();
     }
 
+    // -------------------------------------------------------------------------
+    // Independent Merchant Payment Details (Single-doc checkout get only; no bulk listing by others)
+    // -------------------------------------------------------------------------
+    match /merchantPaymentMethods/{merchantId} {
+      allow get: if isValidId(merchantId);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(merchantId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(merchantId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(merchantId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    match /hotelBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() &&
+        (existing().customerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.customerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(bookingId) && isSignedIn() && incoming() is map &&
+        (incoming().customerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(bookingId) && isSignedIn() && incoming() is map &&
+        (isAdmin() || (existing().customerId == request.auth.uid && incoming().customerId == existing().customerId));
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Courier Packages
+    // -------------------------------------------------------------------------
     match /packages/{packageId} {
-      allow read: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.riderId == request.auth.uid
+      allow get: if isValidId(packageId) && isSignedIn() && (
+        existing().customerId == request.auth.uid ||
+        existing().senderId == request.auth.uid ||
+        existing().riderId == request.auth.uid ||
+        isVerifiedDriver() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.customerId == request.auth.uid ||
+        resource.data.senderId == request.auth.uid ||
+        resource.data.riderId == request.auth.uid ||
+        isVerifiedDriver() ||
+        isAdmin()
+      );
+      allow create: if isValidId(packageId) && isSignedIn() && incoming() is map &&
+        (incoming().customerId == request.auth.uid || incoming().senderId == request.auth.uid || isAdmin());
+      allow update: if isValidId(packageId) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          (existing().customerId == request.auth.uid || existing().senderId == request.auth.uid) &&
+          isFieldUnchanged('customerId', incoming(), existing())
+        ) || (
+          isVerifiedDriver() &&
+          isFieldUnchanged('customerId', incoming(), existing()) &&
+          (
+            ((!('riderId' in existing()) || existing().riderId == null || existing().riderId == '') && incoming().riderId == request.auth.uid) ||
+            (existing().riderId == request.auth.uid && incoming().riderId == existing().riderId)
+          )
         )
       );
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(packageId)
-        && request.resource.data.customerId == request.auth.uid
-        && (!('status' in request.resource.data) || request.resource.data.status == 'CREATED')
-        && (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0))
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(packageId)
-        && request.resource.data.customerId == resource.data.customerId
-        && fieldUnchanged('trackingNumber')
-        && fieldUnchanged('price')
-        && fieldUnchanged('currency')
-        && fieldUnchanged('createdAt')
-        && (
-          (resource.data.customerId == request.auth.uid && fieldUnchanged('riderId')) ||
-          (resource.data.riderId == request.auth.uid && fieldUnchanged('riderId')) ||
-          (resource.data.status == 'CREATED' && request.resource.data.status == 'RIDER_ASSIGNED' && request.resource.data.riderId == request.auth.uid)
-        )
-      );
-      allow delete: if isVerifiedAdmin();
+      allow delete: if isValidId(packageId) && isAdmin();
     }
 
+    // -------------------------------------------------------------------------
+    // Notifications & Preferences (Owner-only read/update; bounded cross-user create)
+    // -------------------------------------------------------------------------
     match /notifications/{notificationId} {
-      allow read: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.userId == request.auth.uid ||
-          resource.data.recipientId == request.auth.uid
-        )
-      );
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(notificationId)
-        && (
-          request.resource.data.userId == request.auth.uid ||
-          request.resource.data.recipientId == request.auth.uid
-        )
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(notificationId)
-        && (
-          resource.data.userId == request.auth.uid ||
-          resource.data.recipientId == request.auth.uid
-        )
-        && fieldUnchanged('userId')
-        && fieldUnchanged('recipientId')
-        && fieldUnchanged('createdAt')
-      );
-      allow delete: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.userId == request.auth.uid ||
-          resource.data.recipientId == request.auth.uid
-        )
-      );
+      allow get: if isValidId(notificationId) && isSignedIn() &&
+        (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(notificationId) && isSignedIn() && incoming() is map &&
+        'userId' in incoming() && incoming().userId is string && incoming().userId.size() > 0 &&
+        (
+          incoming().userId == request.auth.uid ||
+          ('senderUid' in incoming() && incoming().senderUid == request.auth.uid) ||
+          isAdmin()
+        );
+      allow update: if isValidId(notificationId) && isSignedIn() && incoming() is map &&
+        (isAdmin() || (existing().userId == request.auth.uid && incoming().userId == existing().userId));
+      allow delete: if isValidId(notificationId) && isSignedIn() &&
+        (isAdmin() || existing().userId == request.auth.uid);
     }
 
     match /notificationPreferences/{userId} {
-      allow read, write: if isOwner(userId) || isVerifiedAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId) && (isOwner(userId) || isAdmin()) && incoming() is map;
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
+    // -------------------------------------------------------------------------
+    // Reviews (Public read; authenticated author create/update/delete)
+    // -------------------------------------------------------------------------
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isValidId(reviewId) && isSignedIn() && incoming() is map &&
+        (incoming().userId == request.auth.uid || isAdmin());
+      allow update: if isValidId(reviewId) && isSignedIn() && incoming() is map &&
+        (isAdmin() || (existing().userId == request.auth.uid && incoming().userId == existing().userId));
+      allow delete: if isValidId(reviewId) && isSignedIn() &&
+        (isAdmin() || existing().userId == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // FCM Push Tokens (Owner-only)
+    // -------------------------------------------------------------------------
     match /user_fcm_tokens/{tokenId} {
-      allow read, delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(tokenId)
-        && request.resource.data.userId == request.auth.uid
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(tokenId)
-        && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == resource.data.userId
-      );
+      allow get: if isValidId(tokenId) && isSignedIn() &&
+        (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isAdmin());
+      allow create, update: if isValidId(tokenId) && isSignedIn() && incoming() is map &&
+        (incoming().userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(tokenId) && isSignedIn() &&
+        (isAdmin() || existing().userId == request.auth.uid);
     }
 
-    match /favorites/{favoriteId} {
-      allow read, delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(favoriteId)
-        && request.resource.data.userId == request.auth.uid
-      );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(favoriteId)
-        && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == resource.data.userId
-        && fieldUnchanged('createdAt')
-      );
+    // -------------------------------------------------------------------------
+    // E-DIGITAL Unified Profile (Owner-only PII protection)
+    // -------------------------------------------------------------------------
+    match /edigitalProfiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId) && (isOwner(userId) || isAdmin()) &&
+        incoming() is map &&
+        (!('uid' in incoming()) || incoming().uid == userId);
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
-    match /edigital_registrations/{regId} {
-      allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isVerifiedAdmin() || (isSignedIn() && isValidId(regId) && request.resource.data.userId == request.auth.uid);
-      allow update, delete: if isVerifiedAdmin();
+    // -------------------------------------------------------------------------
+    // EABAY Lucky (Public listings without private passport fields; scoped inquiries)
+    // -------------------------------------------------------------------------
+    match /luckyListings/{listingId} {
+      allow get: if isValidId(listingId);
+      allow list: if true;
+      allow create: if isValidId(listingId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        !('passportNumber' in incoming()) &&
+        !('passportPhotoUrl' in incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(listingId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        !('passportNumber' in incoming()) &&
+        !('passportPhotoUrl' in incoming()) &&
+        (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['numbers', 'updatedAt'])
+        );
+      allow delete: if isValidId(listingId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
-    match /edigital_school_students/{studentId} {
-      allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isVerifiedAdmin() || (isSignedIn() && isValidId(studentId) && request.resource.data.userId == request.auth.uid);
-      allow update, delete: if isVerifiedAdmin();
-    }
-
-    match /card_orders/{orderId} {
-      allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(orderId)
-        && request.resource.data.userId == request.auth.uid
-        && (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus in ['PENDING_COD', 'PAYMENT_REQUIRED', 'PAYMENT_SUBMITTED', 'FREE_PROMO'])
-      );
-      allow update, delete: if isVerifiedAdmin();
-    }
-
-    // =========================================================================
-    // Financial Records (Trusted Server / Verified Admin Mutation Only)
-    // =========================================================================
-    match /platformFeeConfigs/{configId} {
-      allow read: if isSignedIn();
-      allow write: if isVerifiedAdmin();
-    }
-
-    match /payments/{paymentId} {
-      allow read: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.businessOwnerId == request.auth.uid
+    match /luckyInquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isSignedIn() &&
+        (existing().buyerId == request.auth.uid || existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.buyerId == request.auth.uid || resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(inquiryId) && isSignedIn() && incoming() is map &&
+        incoming().buyerId == request.auth.uid &&
+        'ownerId' in incoming() && incoming().ownerId is string && incoming().ownerId.size() > 0 &&
+        (!('paymentStatus' in incoming()) || !(incoming().paymentStatus in ['PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_VERIFIED', 'VERIFIED']));
+      allow update: if isValidId(inquiryId) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().buyerId == existing().buyerId
+        ) || (
+          existing().buyerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().buyerId == existing().buyerId &&
+          (
+            isFieldUnchanged('paymentStatus', incoming(), existing()) ||
+            !(incoming().paymentStatus in ['PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_VERIFIED', 'VERIFIED'])
+          )
         )
       );
-      allow create, update, delete: if isVerifiedAdmin();
+      allow delete: if isValidId(inquiryId) && isSignedIn() &&
+        (isAdmin() || existing().buyerId == request.auth.uid);
     }
 
-    match /refunds/{refundId} {
-      allow read: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.businessOwnerId == request.auth.uid
+    // -------------------------------------------------------------------------
+    // EABAY School (Public directory & announcements; owner/admin writes)
+    // -------------------------------------------------------------------------
+    match /schoolProfiles/{schoolId} {
+      allow get: if isValidId(schoolId);
+      allow list: if true;
+      allow create: if isValidId(schoolId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(schoolId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(schoolId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    match /schoolAnnouncements/{annId} {
+      allow get: if isValidId(annId);
+      allow list: if true;
+      allow create: if isValidId(annId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(annId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(annId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // EABAY News (Posts, comments, follows, moderation reports)
+    // -------------------------------------------------------------------------
+    match /newsPosts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if true;
+      allow create: if isValidId(postId) && isSignedIn() && incoming() is map &&
+        incoming().authorId == request.auth.uid &&
+        (!('status' in incoming()) || incoming().status == 'ACTIVE');
+      allow update: if isValidId(postId) && isSignedIn() && incoming() is map && (
+        isAdmin() ||
+        (existing().authorId == request.auth.uid && incoming().authorId == existing().authorId) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'likeCount', 'commentCount', 'shareCount', 'updatedAt'])
+      );
+      allow delete: if isValidId(postId) && isSignedIn() &&
+        (isAdmin() || existing().authorId == request.auth.uid);
+
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId);
+        allow list: if true;
+        allow create: if isValidId(postId) && isValidId(commentId) && isSignedIn() && incoming() is map &&
+          incoming().authorId == request.auth.uid;
+        allow update: if isValidId(postId) && isValidId(commentId) && isSignedIn() && incoming() is map &&
+          (isAdmin() || (existing().authorId == request.auth.uid && incoming().authorId == existing().authorId));
+        allow delete: if isValidId(postId) && isValidId(commentId) && isSignedIn() &&
+          (isAdmin() || existing().authorId == request.auth.uid);
+      }
+    }
+
+    match /newsFollows/{followId} {
+      allow get: if isValidId(followId) && isSignedIn() &&
+        (existing().followerId == request.auth.uid || existing().followingId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.followerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(followId) && isSignedIn() && incoming() is map &&
+        incoming().followerId == request.auth.uid;
+      allow delete: if isValidId(followId) && isSignedIn() &&
+        (isAdmin() || existing().followerId == request.auth.uid);
+    }
+
+    match /newsReports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(reportId) && isSignedIn() && incoming() is map &&
+        incoming().reporterId == request.auth.uid;
+      allow update, delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Nearby Services Directory (Public read; owner/admin write)
+    // -------------------------------------------------------------------------
+    match /nearbyListings/{listingId} {
+      allow get: if isValidId(listingId);
+      allow list: if true;
+      allow create: if isValidId(listingId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isAdmin());
+      allow update: if isValidId(listingId) && isSignedIn() && isValidOwnedDoc(incoming()) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId));
+      allow delete: if isValidId(listingId) && isSignedIn() &&
+        (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // Support Tickets (Owner or Admin only)
+    // -------------------------------------------------------------------------
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() &&
+        (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(ticketId) && isSignedIn() && incoming() is map &&
+        incoming().userId == request.auth.uid;
+      allow update: if isValidId(ticketId) && isSignedIn() && incoming() is map &&
+        (isAdmin() || (existing().userId == request.auth.uid && incoming().userId == existing().userId));
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // EABAY Delivery Driver Profiles (Non-PII operational directory; admin approval only)
+    // -------------------------------------------------------------------------
+    match /driverProfiles/{driverUid} {
+      allow get: if isValidId(driverUid);
+      allow list: if true;
+      allow create: if isValidId(driverUid) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          isOwner(driverUid) &&
+          incoming().uid == driverUid &&
+          (!('isVerified' in incoming()) || incoming().isVerified == false) &&
+          (!('verificationStatus' in incoming()) || incoming().verificationStatus == 'PENDING_VERIFICATION') &&
+          !('approvedAt' in incoming()) &&
+          !('reviewedAt' in incoming()) &&
+          !('reviewedBy' in incoming()) &&
+          !('reviewedByName' in incoming()) &&
+          !('rejectionReason' in incoming()) &&
+          !('verificationNotes' in incoming()) &&
+          !('requestedDocumentsNote' in incoming())
         )
       );
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(refundId)
-        && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.status in ['REQUESTED', 'PENDING']
-      );
-      allow update, delete: if isVerifiedAdmin();
-    }
-
-    match /productReturns/{returnId} {
-      allow read: if isVerifiedAdmin() || (
-        isSignedIn() && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.businessOwnerId == request.auth.uid
+      allow update: if isValidId(driverUid) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          isOwner(driverUid) &&
+          incoming().uid == existing().uid &&
+          isFieldUnchanged('isVerified', incoming(), existing()) &&
+          (
+            isFieldUnchanged('verificationStatus', incoming(), existing()) ||
+            (
+              existing().verificationStatus != 'APPROVED' &&
+              existing().verificationStatus != 'SUSPENDED' &&
+              incoming().verificationStatus == 'PENDING_VERIFICATION'
+            )
+          ) &&
+          (
+            isFieldUnchanged('isOnline', incoming(), existing()) ||
+            incoming().isOnline == false ||
+            (existing().isVerified == true && existing().verificationStatus == 'APPROVED')
+          ) &&
+          isFieldUnchanged('approvedAt', incoming(), existing()) &&
+          isFieldUnchanged('reviewedAt', incoming(), existing()) &&
+          isFieldUnchanged('reviewedBy', incoming(), existing()) &&
+          isFieldUnchanged('reviewedByName', incoming(), existing()) &&
+          isFieldUnchanged('rejectionReason', incoming(), existing()) &&
+          isFieldUnchanged('verificationNotes', incoming(), existing()) &&
+          isFieldUnchanged('requestedDocumentsNote', incoming(), existing()) &&
+          (!('completedDeliveries' in incoming()) || !('completedDeliveries' in existing()) || incoming().completedDeliveries >= existing().completedDeliveries) &&
+          (!('totalEarnings' in incoming()) || !('totalEarnings' in existing()) || incoming().totalEarnings >= existing().totalEarnings)
         )
       );
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(returnId)
-        && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.status in ['REQUESTED', 'PENDING']
+      allow delete: if isValidId(driverUid) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // EABAY Delivery Requests (Scoped to requester, merchant, assigned driver, verified drivers, or admin)
+    // -------------------------------------------------------------------------
+    match /deliveryRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        existing().requesterUid == request.auth.uid ||
+        existing().merchantOwnerId == request.auth.uid ||
+        existing().customerId == request.auth.uid ||
+        existing().driverId == request.auth.uid ||
+        (existing().status == 'WAITING_FOR_DRIVER' && isVerifiedDriver()) ||
+        isAdmin()
       );
-      allow update, delete: if isVerifiedAdmin();
-    }
-
-    match /settlements/{settlementId} {
-      allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.businessOwnerId == request.auth.uid);
-      allow write: if isVerifiedAdmin();
-    }
-
-    match /sellerSettlements/{settlementId} {
-      allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.businessOwnerId == request.auth.uid);
-      allow write: if isVerifiedAdmin();
-    }
-
-    match /ledgerEntries/{entryId} {
-      allow read: if isVerifiedAdmin() || (isSignedIn() && resource.data.businessOwnerId == request.auth.uid);
-      allow write: if isVerifiedAdmin();
-    }
-
-    // =========================================================================
-    // Persistent Supabase Storage File References (Owner + Admin Scoped)
-    // =========================================================================
-    match /storage_files/{fileId} {
-      allow get: if isVerifiedAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
-      allow list: if isVerifiedAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
-      allow create: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(fileId)
-        && request.resource.data.ownerId == request.auth.uid
-        && request.resource.data.bucket in [
-          'product-images',
-          'restaurant-images',
-          'business-banners',
-          'profile-images',
-          'application-media',
-          'private-documents',
-          'payment-receipts',
-          'verification-documents',
-          'printing-files'
-        ]
-        && request.resource.data.objectPath is string
-        && request.resource.data.objectPath.size() >= 3
-        && request.resource.data.objectPath.size() <= 512
-        && request.resource.data.filename is string
-        && request.resource.data.filename.size() >= 1
-        && request.resource.data.filename.size() <= 200
-        && request.resource.data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']
-        && request.resource.data.sizeBytes is number
-        && request.resource.data.sizeBytes > 0
-        && request.resource.data.sizeBytes <= 15728640
-        && request.resource.data.isPrivate is bool
-        && request.resource.data.status in ['ACTIVE', 'REPLACED', 'DELETED']
+      allow list: if isSignedIn() && (
+        resource.data.requesterUid == request.auth.uid ||
+        resource.data.merchantOwnerId == request.auth.uid ||
+        resource.data.customerId == request.auth.uid ||
+        resource.data.driverId == request.auth.uid ||
+        (resource.data.status == 'WAITING_FOR_DRIVER' && isVerifiedDriver()) ||
+        isAdmin()
       );
-      allow update: if isVerifiedAdmin() || (
-        isSignedIn()
-        && isValidId(fileId)
-        && resource.data.ownerId == request.auth.uid
-        && request.resource.data.ownerId == resource.data.ownerId
-        && fieldUnchanged('bucket')
-        && fieldUnchanged('objectPath')
-        && fieldUnchanged('createdAt')
-        && request.resource.data.status in ['ACTIVE', 'REPLACED', 'DELETED']
+      allow create: if isValidId(requestId) && isSignedIn() && incoming() is map && (
+        isAdmin() || (
+          incoming().requesterUid == request.auth.uid &&
+          incoming().status in ['REQUEST_SUBMITTED', 'WAITING_FOR_DRIVER']
+        )
       );
-      allow delete: if isVerifiedAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow update: if isValidId(requestId) && isSignedIn() && incoming() is map && (
+        isAdmin() ||
+        existing().requesterUid == request.auth.uid ||
+        existing().merchantOwnerId == request.auth.uid ||
+        existing().driverId == request.auth.uid ||
+        (
+          existing().status == 'WAITING_FOR_DRIVER' &&
+          isVerifiedDriver() &&
+          incoming().status == 'DRIVER_ACCEPTED' &&
+          incoming().driverId == request.auth.uid
+        ) ||
+        (
+          existing().status == 'WAITING_FOR_DRIVER' &&
+          isVerifiedDriver() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['declinedByUids', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Read-only connectivity check document
+    // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
     }
   }
 }

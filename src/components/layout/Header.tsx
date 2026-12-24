@@ -5,6 +5,7 @@ import { EabayLogo } from '../common/EabayLogo';
 import { MobileHeader } from './MobileHeader';
 import { useTranslation } from '../../lib/i18n';
 import { notificationService } from '../../lib/notifications/notificationService';
+import { isRecordVerified } from '../../lib/verificationStatus';
 
 export const Header: React.FC = () => {
   const { 
@@ -22,27 +23,35 @@ export const Header: React.FC = () => {
   const { t } = useTranslation(language);
 
   const [unreadCount, setUnreadCount] = useState(0);
+  const [avatarBroken, setAvatarBroken] = useState(false);
+
+  React.useEffect(() => {
+    setAvatarBroken(false);
+  }, [user?.photoURL]);
 
   React.useEffect(() => {
     const updateCount = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const count = notificationService.getUnreadCount(user?.uid || 'current-user', user?.role);
       setUnreadCount(count);
     };
     updateCount();
-    const timer = setInterval(updateCount, 2500);
+    const timer = setInterval(updateCount, 60000);
     return () => clearInterval(timer);
-  }, [user]);
+  }, [user?.uid, user?.role]);
 
   const navLinks = [
     { id: 'home', label: t('nav.home') || 'Home' },
     { id: 'food', label: t('nav.food') || 'Food' },
-    { id: 'groceries', label: t('nav.groceries') || 'Groceries' },
     { id: 'shop', label: t('nav.shop') || 'Shop' },
-    { id: 'e_digital', label: 'E-Digital' },
+    { id: 'courier', label: 'Delivery' },
     { id: 'hotels', label: t('nav.hotels') || 'Hotels' },
     { id: 'jobs', label: t('nav.jobs') || 'Jobs' },
-    { id: 'services', label: t('nav.services') || 'Services' },
+    { id: 'e_digital', label: 'E-DIGITAL' },
+    { id: 'groceries', label: t('nav.groceries') || 'Groceries' },
   ];
+
+  const isEDigitalActive = ['e_digital', 'eabay_school', 'eabay_lucky', 'eabay_news', 'nearby_services', 'services'].includes(activeTab);
 
   const cartItemCount = cart.reduce((total, item) => total + item.quantity, 0);
 
@@ -58,15 +67,18 @@ export const Header: React.FC = () => {
           </button>
           
           <nav className="hidden xl:flex items-center gap-6">
-            {navLinks.map(link => (
-              <button
-                key={link.id}
-                onClick={() => setActiveTab(link.id)}
-                className={`text-[13px] font-black uppercase tracking-wider transition-colors ${activeTab === link.id ? 'text-emerald-600' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                {link.label}
-              </button>
-            ))}
+            {navLinks.map(link => {
+              const active = link.id === 'e_digital' ? isEDigitalActive : activeTab === link.id;
+              return (
+                <button
+                  key={link.id}
+                  onClick={() => setActiveTab(link.id)}
+                  className={`text-[13px] font-black uppercase tracking-wider transition-colors cursor-pointer ${active ? 'text-emerald-600' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  {link.label}
+                </button>
+              );
+            })}
           </nav>
         </div>
         
@@ -141,14 +153,21 @@ export const Header: React.FC = () => {
           {user ? (
             <button 
               onClick={() => setActiveTab('account')} 
-              className="w-9 h-9 rounded-full bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 flex items-center justify-center overflow-hidden transition-all shadow-xs hover:scale-105 ml-1" 
+              className="relative w-9 h-9 rounded-full bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 flex items-center justify-center transition-all shadow-xs hover:scale-105 ml-1" 
               aria-label={t('nav.account') || 'Profile'}
-              title={user.displayName ? `Signed in as ${user.displayName}` : 'Profile'}
+              title={user.displayName ? `Signed in as ${user.displayName}${user.isVerified ? ' (Verified)' : ''}` : 'Profile'}
             >
-              {user.photoURL ? (
-                <img src={user.photoURL} alt="" className="w-full h-full object-cover" />
-              ) : (
-                <span className="text-xs font-black text-emerald-800">{(user.displayName?.trim() || 'U').charAt(0).toUpperCase()}</span>
+              <span className="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                {user.photoURL && !avatarBroken ? (
+                  <img src={user.photoURL} alt={user.displayName || 'Profile'} className="w-full h-full object-cover" onError={() => setAvatarBroken(true)} />
+                ) : (
+                  <span className="text-xs font-black text-emerald-800">{(user.displayName?.trim() || 'U').charAt(0).toUpperCase()}</span>
+                )}
+              </span>
+              {isRecordVerified(user.verificationStatus || user.status, user.isVerified) && (
+                <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 text-white border border-white flex items-center justify-center text-[8px] font-black" title="Verified Account">
+                  ✓
+                </span>
               )}
             </button>
           ) : (

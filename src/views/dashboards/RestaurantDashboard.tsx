@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { Menu, Eye, Store, Power, LogOut, CheckCircle2, ChevronRight, Bell, Smartphone, Monitor, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { auth } from '../../lib/firebase';
-import { signOut } from 'firebase/auth';
+import { firebaseSignOutCompletely } from '../../lib/firebaseAuth';
 import { RestaurantDetailsView } from '../RestaurantDetailsView';
 import { RestaurantSectionId, RestaurantSidebar } from '../../components/restaurant/RestaurantSidebar';
 import { RestaurantOverview } from '../../components/restaurant/RestaurantOverview';
@@ -18,6 +17,7 @@ import { RestaurantOperationsSettings } from '../../components/restaurant/Restau
 import { RestaurantEarningsSettlements } from '../../components/restaurant/RestaurantEarningsSettlements';
 import { RestaurantComplianceSupport } from '../../components/restaurant/RestaurantComplianceSupport';
 import { PaymentSettings } from '../../components/restaurant/PaymentSettings';
+import { TrustBadge } from '../../components/common/TrustBadge';
 import { MenuItem, MenuCategory, Promotion, RestaurantReview, Order } from '../../types';
 
 export const RestaurantDashboard: React.FC = () => {
@@ -43,19 +43,24 @@ export const RestaurantDashboard: React.FC = () => {
     addPromotion,
     updatePromotion,
     deletePromotion,
-    setSelectedRestaurantId
+    setSelectedRestaurantId,
+    catalogSyncing
   } = useAppStore();
 
   const [activeSection, setActiveSection] = useState<RestaurantSectionId>('overview');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // Isolate current restaurant strictly to this authenticated owner (matching UID or registered email)
+  // Isolate current restaurant strictly to this authenticated owner (never cross-match a shop ID)
   const safeRestaurants = restaurants || [];
   const currentRestaurant = safeRestaurants.find(
     (r) =>
-      r.ownerId === user?.uid ||
-      (user?.email && r.email && r.email.toLowerCase() === user.email.toLowerCase())
+      (user?.uid && r.ownerId === user.uid) ||
+      (user?.restaurantId && r.id === user.restaurantId) ||
+      (user?.businessId && !user?.shopId && r.id === user.businessId && !user.businessId.startsWith('shop_')) ||
+      (user?.email && r.email && r.email.toLowerCase() === user.email.toLowerCase() && !r.ownerId)
   );
+  const approvalStatus = currentRestaurant?.status || user?.status || 'APPLICATION_RECEIVED';
+  const isApproved = approvalStatus === 'APPROVED';
 
   // Isolated data scoped ONLY to this restaurant
   const myOrders = (orders || []).filter(o => o.restaurantId === currentRestaurant?.id);
@@ -68,13 +73,17 @@ export const RestaurantDashboard: React.FC = () => {
   const pendingOrdersCount = myOrders.filter(o => o.status === 'NEW').length;
   const pendingPaymentsCount = myOrders.filter(o => o.paymentStatus === 'PAYMENT_SUBMITTED').length;
 
-  const handleLogout = () => {
-    signOut(auth);
+  const handleLogout = async () => {
+    await firebaseSignOutCompletely();
     setActiveTab('home');
   };
 
   const handleToggleStoreOpen = () => {
     if (!currentRestaurant) return;
+    if (!isApproved) {
+      setActiveSection('verification');
+      return;
+    }
     updateRestaurant(currentRestaurant.id, {
       isOpen: !currentRestaurant.isOpen
     });
@@ -89,19 +98,30 @@ export const RestaurantDashboard: React.FC = () => {
   };
 
   if (!currentRestaurant) {
+    if (catalogSyncing) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="bg-white p-8 rounded-3xl border border-slate-100 max-w-md w-full text-center shadow-sm space-y-3">
+            <div className="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" />
+            <h2 className="text-base font-black text-slate-900">Loading your restaurant dashboard...</h2>
+            <p className="text-xs text-slate-500">Syncing your saved profile and menu from the database.</p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="bg-white p-8 rounded-3xl border border-slate-100 max-w-md w-full text-center shadow-lg">
           <Store className="w-12 h-12 text-slate-400 mx-auto mb-4" />
           <h2 className="text-xl font-black text-slate-900">No Restaurant Found</h2>
           <p className="text-xs text-slate-500 mt-2">
-            Please register your restaurant through the partner registration flow.
+            Please register or finish setting up your restaurant profile.
           </p>
           <button
             onClick={() => setActiveTab('business_setup')}
             className="mt-6 px-6 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-black cursor-pointer"
           >
-            Register Restaurant
+            Set Up Restaurant Profile
           </button>
         </div>
       </div>
@@ -130,11 +150,16 @@ export const RestaurantDashboard: React.FC = () => {
                 />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h1 className="font-black text-sm text-white truncate">{currentRestaurant.name}</h1>
-                  <span className="text-[10px] font-black bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full uppercase tracking-wider hidden sm:inline-block">
-                    PRO MERCHANT
-                  </span>
+                  <TrustBadge
+                    status={approvalStatus}
+                    isVerified={(currentRestaurant as any).isVerified}
+                    type="RESTAURANT"
+                    size="xs"
+                    showUnverified={true}
+                    className="hidden sm:inline-flex"
+                  />
                 </div>
                 <div className="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
                   <span>{currentRestaurant.location?.city || 'East Africa'}</span>
@@ -149,16 +174,21 @@ export const RestaurantDashboard: React.FC = () => {
             {/* Store Status Toggle */}
             <button
               onClick={handleToggleStoreOpen}
+              disabled={!isApproved}
               className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-2 transition-all ${
-                currentRestaurant.isOpen
+                !isApproved
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30 cursor-not-allowed'
+                  : currentRestaurant.isOpen
                   ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/30'
                   : 'bg-rose-500/20 text-rose-400 border border-rose-500/30 hover:bg-rose-500/30'
               }`}
-              title="Toggle Kitchen Online/Offline"
+              title={!isApproved ? 'Store awaits administrator approval before going live' : 'Toggle Kitchen Online/Offline'}
             >
-              <span className={`w-2 h-2 rounded-full ${currentRestaurant.isOpen ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`}></span>
-              <span className="hidden sm:inline">{currentRestaurant.isOpen ? 'Open & Accepting Orders' : 'Store Paused / Offline'}</span>
-              <span className="sm:hidden">{currentRestaurant.isOpen ? 'Open' : 'Paused'}</span>
+              <span className={`w-2 h-2 rounded-full ${!isApproved ? 'bg-amber-400' : currentRestaurant.isOpen ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`}></span>
+              <span className="hidden sm:inline">
+                {!isApproved ? 'Pending Approval' : currentRestaurant.isOpen ? 'Open & Accepting Orders' : 'Store Paused / Offline'}
+              </span>
+              <span className="sm:hidden">{!isApproved ? 'Pending' : currentRestaurant.isOpen ? 'Open' : 'Paused'}</span>
             </button>
 
             {/* Customer Live Preview */}
@@ -203,7 +233,38 @@ export const RestaurantDashboard: React.FC = () => {
         />
 
         {/* Dynamic Workspace Container */}
-        <main className="flex-1 min-w-0 p-4 lg:p-8 overflow-y-auto">
+        <main className="flex-1 min-w-0 p-4 lg:p-8 overflow-y-auto space-y-6">
+          {!isApproved && (
+            <div className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+              approvalStatus === 'REJECTED' || approvalStatus === 'SUSPENDED'
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : approvalStatus === 'VERIFICATION_REQUIRED'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-blue-50 border-blue-200 text-blue-900'
+            }`}>
+              <div>
+                <p className="text-xs font-black uppercase tracking-wider">
+                  Account Status: {String(approvalStatus).replace(/_/g, ' ')}
+                </p>
+                <p className="text-xs font-medium mt-1 opacity-90">
+                  {approvalStatus === 'REJECTED'
+                    ? `Your application was rejected. ${(currentRestaurant as any).rejectionReason ? `Reason: ${(currentRestaurant as any).rejectionReason}` : 'Please update your verification documents and resubmit.'}`
+                    : approvalStatus === 'SUSPENDED'
+                      ? `Your restaurant is currently suspended. ${(currentRestaurant as any).rejectionReason ? `Reason: ${(currentRestaurant as any).rejectionReason}` : 'Please contact EABAY support.'}`
+                      : approvalStatus === 'VERIFICATION_REQUIRED'
+                        ? `Additional documents requested: ${(currentRestaurant as any).requestedDocumentsNote || (currentRestaurant as any).verificationNotes || 'Please upload clear verification documents.'}`
+                        : 'Your restaurant is registered and awaiting administrator approval. You can prepare your profile and menu now; public ordering unlocks once approved.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSection('verification')}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black whitespace-nowrap cursor-pointer"
+              >
+                {approvalStatus === 'REJECTED' || approvalStatus === 'VERIFICATION_REQUIRED' ? 'Upload Docs & Resubmit' : 'View Verification Status'}
+              </button>
+            </div>
+          )}
           {activeSection === 'overview' && (
             <RestaurantOverview
               restaurant={currentRestaurant}
@@ -327,6 +388,7 @@ export const RestaurantDashboard: React.FC = () => {
               restaurant={currentRestaurant}
               onUpdateRestaurant={(updates) => updateRestaurant(currentRestaurant.id, updates)}
               onPreviewCustomerView={handlePreviewCustomerView}
+              onReturnToDashboard={() => setActiveSection('overview')}
             />
           )}
 

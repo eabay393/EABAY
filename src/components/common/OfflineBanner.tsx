@@ -150,21 +150,6 @@ export const OfflineBanner: React.FC = () => {
     );
   }
 
-  // When fully online, render a discrete test/toggle trigger bar or null
-  return (
-    <div className="bg-slate-100 border-b border-slate-200/80 px-4 py-1.5 text-[11px] font-bold text-slate-600 flex items-center justify-between max-w-7xl mx-auto rounded-none lg:rounded-b-2xl mb-2">
-      <div className="flex items-center gap-2">
-        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-        <span className="text-slate-700">Marketplace Online: Real-time synchronization active</span>
-      </div>
-      <button
-        onClick={toggleCachedOnlyMode}
-        className="flex items-center gap-1.5 text-slate-700 hover:text-emerald-700 px-2 py-0.5 rounded-lg hover:bg-white transition-all text-[10px] font-black uppercase tracking-wider border border-transparent hover:border-slate-200"
-        title="Toggle cached-only browsing to save mobile bandwidth or test offline operation"
-      >
-        <Database className="w-3 h-3 text-slate-500" />
-        <span>Go Offline (Cached Mode)</span>
-      </button>
-    </div>
-  );
+  // Hide status bar when online for a clean marketplace UI
+  return null;
 };

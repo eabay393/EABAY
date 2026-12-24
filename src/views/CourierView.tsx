@@ -13,16 +13,17 @@ import {
   VALID_PACKAGE_STATUS_TRANSITIONS, 
   TERMINAL_PACKAGE_STATUSES 
 } from '../lib/courier';
-import { db } from '../lib/firebase';
-import { doc, setDoc, updateDoc, getDoc } from 'firebase/firestore';
+import { auth, db, stripUndefinedFields } from '../lib/firebase';
+import { doc, setDoc, updateDoc, getDoc } from '../lib/firebase';
 import { confirmUserAction, notifyUser } from '../lib/uiFeedback';
+import { CustomerDeliveryRequestPanel } from '../components/delivery/CustomerDeliveryRequestPanel';
 
-type ActiveViewTab = 'send' | 'track' | 'my-packages' | 'courier-jobs';
+type ActiveViewTab = 'eabay-delivery' | 'send' | 'track' | 'my-packages' | 'courier-jobs';
 
 export const CourierView: React.FC = () => {
   const { currentLocation, user, setActiveTab, addPackage, packages, updatePackageStatus } = useAppStore();
   
-  const [activeSubTab, setActiveSubTab] = useState<ActiveViewTab>('send');
+  const [activeSubTab, setActiveSubTab] = useState<ActiveViewTab>('eabay-delivery');
   const [step, setStep] = useState(1);
   const [isProcessing, setIsProcessing] = useState(false);
   const [trackingNumber, setTrackingNumber] = useState('');
@@ -220,9 +221,33 @@ export const CourierView: React.FC = () => {
         }
       }
 
-      // Update Firestore document
+      // Update Firestore document safely (avoid permission error when signed out or doc not yet created)
+      const currentUid = auth.currentUser?.uid;
+      if (!currentUid) {
+        setTransitionError({
+          id: pkg.id,
+          error: 'Please sign in to save delivery status updates.'
+        });
+        setIsUpdatingFirestore(null);
+        return false;
+      }
+
       const pkgDocRef = doc(db, 'packages', pkg.id);
-      await setDoc(pkgDocRef, updatedDocFields, { merge: true });
+      const existingSnap = await getDoc(pkgDocRef);
+      if (existingSnap.exists()) {
+        await updateDoc(pkgDocRef, stripUndefinedFields(updatedDocFields));
+      } else {
+        await setDoc(
+          pkgDocRef,
+          stripUndefinedFields({
+            ...pkg,
+            ...updatedDocFields,
+            customerId: pkg.customerId || currentUid,
+            senderId: pkg.customerId || currentUid,
+          }),
+          { merge: true }
+        );
+      }
 
       // Update in-memory app store
       updatePackageStatus(pkg.id, nextStatus, {
@@ -247,10 +272,15 @@ export const CourierView: React.FC = () => {
       setIsUpdatingFirestore(null);
       return true;
     } catch (firestoreError: any) {
-      console.error('Failed to update Firestore document:', firestoreError);
+      const isPermErr =
+        firestoreError?.code === 'permission-denied' ||
+        String(firestoreError?.message || '').toLowerCase().includes('insufficient permissions');
+      console.warn('Package Firestore update skipped:', firestoreError?.code || firestoreError?.message);
       setTransitionError({
         id: pkg.id,
-        error: `Firestore update failed: ${firestoreError?.message || 'Database error'}`
+        error: isPermErr
+          ? 'Only the package sender, an approved assigned delivery driver, or an admin can update this package.'
+          : `Could not update delivery status: ${firestoreError?.message || 'Database error'}`
       });
       setIsUpdatingFirestore(null);
       return false;
@@ -442,6 +472,17 @@ export const CourierView: React.FC = () => {
           {/* Sub Navigation Bar */}
           <div className="flex flex-wrap gap-2 mt-6 pt-4 border-t border-slate-800">
             <button
+              onClick={() => setActiveSubTab('eabay-delivery')}
+              className={`px-4 py-2.5 rounded-xl font-bold text-sm transition-all flex items-center gap-2 ${
+                activeSubTab === 'eabay-delivery'
+                  ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/20'
+                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              <Truck className="w-4 h-4" /> EABAY Delivery (Drivers)
+            </button>
+
+            <button
               onClick={() => setActiveSubTab('send')}
               className={`px-4 py-2.5 rounded-xl font-bold text-sm transition-all flex items-center gap-2 ${
                 activeSubTab === 'send'
@@ -515,6 +556,11 @@ export const CourierView: React.FC = () => {
               Dismiss
             </button>
           </div>
+        )}
+
+        {/* TAB 0: EABAY DELIVERY (Driver selection & live delivery requests) */}
+        {activeSubTab === 'eabay-delivery' && (
+          <CustomerDeliveryRequestPanel />
         )}
 
         {/* TAB 1: COURIER DISPATCH BOARD (Action Buttons with validator checks) */}

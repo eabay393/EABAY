@@ -20,5 +20,9 @@ export const hotelsEn: Record<string, string> = {
   'hotels.adults': 'Adults',
   'hotels.children': 'Children',
   'hotels.roomsCount': 'Rooms Count',
-  'hotels.noHotelsFound': 'No hotels found matching your search'
+  'hotels.noHotelsFound': 'No hotels found matching your search',
+  'hotels.heroTitle': 'Find Your Next Stay',
+  'hotels.heroSubtitle': 'Book verified hotels, lodges, and apartments with clear pricing and instant confirmation.',
+  'hotels.myBookings': 'My Bookings',
+  'hotels.destinationPlaceholder': 'Search city, area, or hotel name'
 };

@@ -54,8 +54,8 @@ export const HotelMarketingAndReviews: React.FC<HotelMarketingAndReviewsProps> =
   const [promoCode, setPromoCode] = useState('');
   const [promoTitle, setPromoTitle] = useState('');
   const [promoDiscount, setPromoDiscount] = useState('15');
-  const [promoStartDate, setPromoStartDate] = useState('2026-10-01');
-  const [promoEndDate, setPromoEndDate] = useState('2026-12-31');
+  const [promoStartDate, setPromoStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [promoEndDate, setPromoEndDate] = useState(() => new Date(Date.now() + 90 * 86400000).toISOString().split('T')[0]);
   const [promoMinNights, setPromoMinNights] = useState('2');
 
   const hotelReviews = reviews.filter(r => r.hotelId === hotelId);

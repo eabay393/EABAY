@@ -4,8 +4,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useTranslation } from '../../lib/i18n';
-import { auth } from '../../lib/firebase';
-import { signOut } from 'firebase/auth';
+import { firebaseSignOutCompletely } from '../../lib/firebaseAuth';
 
 export type SecurityState = 
   | 'AUTHENTICATED'
@@ -77,8 +76,8 @@ export const SecurityGate: React.FC<SecurityGateProps> = ({
     setActiveTab('home');
   };
 
-  const handleSignOut = () => {
-    signOut(auth);
+  const handleSignOut = async () => {
+    await firebaseSignOutCompletely();
     setActiveTab('home');
   };
 

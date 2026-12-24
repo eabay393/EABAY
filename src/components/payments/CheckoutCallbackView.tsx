@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Loader2, ShieldCheck, ArrowRight, Home, RefreshCw, LogIn } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged } from '../../lib/firebase';
 import { auth } from '../../lib/firebase';
 import { getAuthHeaders } from '../../lib/authHeaders';
 import { useAppStore } from '../../store/useAppStore';

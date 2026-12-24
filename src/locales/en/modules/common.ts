@@ -59,7 +59,6 @@ export const commonEn: Record<string, string> = {
   'home.viewAll': 'View All',
   'home.sendPackage': 'SEND PACKAGE',
   'home.printingServices': 'PRINTING',
-  'nav.digitalCards': 'E-Digital',
   'nav.wallet': 'Wallet',
   'home.popularRestaurants': 'Popular Restaurants',
   'home.orderNow': 'Order Now',
@@ -71,5 +70,11 @@ export const commonEn: Record<string, string> = {
   'footer.partnerWithUs': 'Partner With Us',
   'footer.company': 'Company',
   'footer.legal': 'Legal & Policy',
-  'footer.allRights': 'All rights reserved.'
+  'footer.allRights': 'All rights reserved.',
+  'orders.title': 'My Orders',
+  'orders.noOrders': 'No orders yet',
+  'orders.noOrdersDesc': 'Your active and completed orders will appear here.',
+  'orders.startOrdering': 'Start Ordering',
+  'orders.orderAgain': 'Order Again',
+  'orders.trackOrder': 'Track Order'
 };

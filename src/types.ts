@@ -105,13 +105,34 @@ export interface UserProfile {
   email: string;
   displayName: string;
   name?: string;
+  username?: string;
   photoURL?: string;
   phone?: string;
+  whatsapp?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  address?: string;
+  accountType?: 'customer' | 'business' | string;
   role: UserRole;
+  activeRole?: UserRole;
+  roles?: UserRole[];
   status?: string;
+  isVerified?: boolean;
+  verificationStatus?: string;
+  approvedAt?: number;
+  reviewedAt?: number;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  rejectionReason?: string;
+  driverVerified?: boolean;
+  driverVerificationStatus?: string;
   businessType?: string;
   businessName?: string;
   businessId?: string;
+  restaurantId?: string;
+  shopId?: string;
+  hotelId?: string;
   preferredLanguage?: string;
   profileCompleted?: boolean;
   createdAt: number;
@@ -368,6 +389,7 @@ export interface Shop {
   name: string;
   logoUrl?: string;
   coverUrl?: string;
+  galleryImages?: string[];
   email: string;
   phone: string;
   whatsapp?: string;
@@ -570,6 +592,7 @@ export interface Order {
   restaurantName?: string;
   shopId?: string;
   shopName?: string;
+  merchantOwnerId?: string;
   orderCategory?: 'FOOD' | 'GROCERY' | 'MARKETPLACE' | 'SHOP';
   status: OrderStatus;
   orderType: OrderType;
@@ -590,7 +613,22 @@ export interface Order {
   eatInGuests?: number;
   eatInTableRequest?: string;
   paymentMethod: string;
-  paymentStatus: 'PENDING' | 'PAYMENT_REQUIRED' | 'PENDING_COD' | 'PAYMENT_SUBMITTED' | 'PAID' | 'FAILED' | 'VERIFIED' | 'PAYMENT_VERIFIED' | 'PAYMENT_REJECTED' | 'REFUND_REQUIRED' | 'REFUNDED';
+  paymentStatus:
+    | 'PENDING'
+    | 'AWAITING_PAYMENT'
+    | 'PAYMENT_REQUIRED'
+    | 'PENDING_COD'
+    | 'PAYMENT_SUBMITTED'
+    | 'PAYMENT_REFERENCE_SUBMITTED'
+    | 'AWAITING_SELLER_VERIFICATION'
+    | 'PAID'
+    | 'PAYMENT_CONFIRMED'
+    | 'FAILED'
+    | 'VERIFIED'
+    | 'PAYMENT_VERIFIED'
+    | 'PAYMENT_REJECTED'
+    | 'REFUND_REQUIRED'
+    | 'REFUNDED';
   paymentReference?: string;
   paymentProofUrl?: string;
   rejectionReason?: string;
@@ -1222,11 +1260,28 @@ export interface AuditLog {
 // Business Verification
 export interface BusinessVerificationDoc {
   id: string;
+  fileId?: string;
   type: string;
   name: string;
   url?: string;
   status: 'PENDING' | 'VERIFIED' | 'REJECTED';
   uploadedAt: number;
+}
+
+export type OwnerIdType =
+  | 'NATIONAL_ID'
+  | 'PASSPORT'
+  | 'GOV_ID'
+  | 'RESIDENCE_PERMIT'
+  | 'OTHER_GOV_ID';
+
+export interface BusinessIdentityMetadata {
+  idCountryOfIssue?: string;
+  idType?: OwnerIdType | string;
+  idNumber?: string;
+  taxNumber?: string;
+  businessRegistrationNumber?: string;
+  supportingNotes?: string;
 }
 
 export interface BusinessVerificationRecord {
@@ -1244,11 +1299,27 @@ export interface BusinessVerificationRecord {
   region: string;
   city: string;
   registrationNumber: string;
-  status: 'APPLICATION_RECEIVED' | 'UNDER_REVIEW' | 'VERIFICATION_REQUIRED' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+  logoUrl?: string;
+  coverUrl?: string;
+  identity?: BusinessIdentityMetadata;
+  status:
+    | 'DRAFT'
+    | 'PENDING_SUBMISSION'
+    | 'PENDING_VERIFICATION'
+    | 'APPLICATION_RECEIVED'
+    | 'UNDER_REVIEW'
+    | 'VERIFICATION_REQUIRED'
+    | 'DOCUMENTS_REQUIRED'
+    | 'APPROVED'
+    | 'REJECTED'
+    | 'SUSPENDED';
   rejectionReason?: string;
+  notes?: string;
   submittedAt: number;
   reviewedAt?: number;
   reviewedBy?: string;
+  reviewedByName?: string;
+  approvedAt?: number;
   documents: BusinessVerificationDoc[];
 }
 

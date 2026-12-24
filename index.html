@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <script>
-      // Browser environment polyfills
+      // Safe browser process.env shim for legacy libraries
       window.process = window.process || {
         env: {
           NODE_ENV:
@@ -12,59 +12,8 @@
               : 'production',
         },
       };
-      // Ensure window.fetch has both getter and setter to prevent "Cannot set property fetch of #<Window> which has only a getter"
-      (function() {
-        try {
-          if (typeof window === 'undefined') return;
-          var nativeFetch = window.fetch;
-          var currentFetch = typeof nativeFetch === 'function' ? nativeFetch.bind(window) : nativeFetch;
-
-          // 1. Ensure Window.prototype has getter and setter if present
-          if (typeof Window !== 'undefined' && Window.prototype) {
-            try {
-              var protoDesc = Object.getOwnPropertyDescriptor(Window.prototype, 'fetch');
-              if (!protoDesc || protoDesc.configurable) {
-                Object.defineProperty(Window.prototype, 'fetch', {
-                  get: function() { return currentFetch; },
-                  set: function(fn) { currentFetch = fn; },
-                  configurable: true,
-                  enumerable: true
-                });
-              }
-            } catch (e) {}
-          }
-
-          // 2. Ensure window instance has getter and setter
-          try {
-            var winDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
-            if (!winDesc || winDesc.configurable) {
-              Object.defineProperty(window, 'fetch', {
-                get: function() { return currentFetch; },
-                set: function(fn) { currentFetch = fn; },
-                configurable: true,
-                enumerable: true
-              });
-            }
-          } catch (e) {}
-
-          // 3. Ensure globalThis has getter and setter if distinct
-          if (typeof globalThis !== 'undefined' && globalThis !== window) {
-            try {
-              var gtDesc = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-              if (!gtDesc || gtDesc.configurable) {
-                Object.defineProperty(globalThis, 'fetch', {
-                  get: function() { return currentFetch; },
-                  set: function(fn) { currentFetch = fn; },
-                  configurable: true,
-                  enumerable: true
-                });
-              }
-            } catch (e) {}
-          }
-        } catch (err) {}
-      })();
     </script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>EABAY — The World in Your Hands</title>
     <meta name="description" content="EABAY: The World in Your Hands. Pan-African on-demand food delivery, marketplace, groceries, and courier platform founded, designed, and developed by Zekeriyas Tameriat Deselagn." />
     <meta name="author" content="Zekeriyas Tameriat Deselagn" />
@@ -149,7 +98,13 @@
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Ethiopic:wght@300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600;1,700&family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#f8fafc;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;color:#0f172a;padding:24px;text-align:center;">
+        <img src="/icon.svg" alt="EABAY" width="64" height="64" style="border-radius:16px;margin-bottom:14px;" />
+        <div style="font-size:24px;font-weight:900;letter-spacing:-0.02em;margin-bottom:6px;">EABAY</div>
+        <div style="font-size:13px;font-weight:600;color:#475569;">Loading marketplace...</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

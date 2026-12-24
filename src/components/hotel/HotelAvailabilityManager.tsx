@@ -27,6 +27,7 @@ export const HotelAvailabilityManager: React.FC<HotelAvailabilityManagerProps> =
   const [customDate, setCustomDate] = useState<string>(
     new Date(Date.now() + 86400000).toISOString().split('T')[0]
   );
+  const [dateError, setDateError] = useState<string | null>(null);
 
   const currentRoom = rooms.find(r => r.id === selectedRoomId) || rooms[0];
 
@@ -50,9 +51,10 @@ export const HotelAvailabilityManager: React.FC<HotelAvailabilityManagerProps> =
   const handleAddBlockedDate = () => {
     if (!customDate) return;
     if (blockedDates.includes(customDate)) {
-      alert('This date is already blocked.');
+      setDateError('This date is already blocked.');
       return;
     }
+    setDateError(null);
     onToggleBlockedDate(currentRoom.id, customDate);
   };
 
@@ -182,7 +184,10 @@ export const HotelAvailabilityManager: React.FC<HotelAvailabilityManagerProps> =
             <input
               type="date"
               value={customDate}
-              onChange={(e) => setCustomDate(e.target.value)}
+              onChange={(e) => {
+                setCustomDate(e.target.value);
+                setDateError(null);
+              }}
               className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"
             />
             <button
@@ -192,6 +197,9 @@ export const HotelAvailabilityManager: React.FC<HotelAvailabilityManagerProps> =
               Block Date
             </button>
           </div>
+          {dateError && (
+            <p className="text-xs font-bold text-rose-700">{dateError}</p>
+          )}
 
           <div className="p-4 bg-amber-50 border border-amber-200/70 rounded-2xl flex items-start gap-2.5 text-xs text-amber-900">
             <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />

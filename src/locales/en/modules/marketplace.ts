@@ -36,5 +36,9 @@ export const marketplaceEn: Record<string, string> = {
   'market.verifiedSeller': 'Verified Seller',
   'market.store': 'Store',
   'market.basketEmpty': 'Your basket is empty',
-  'market.basketEmptyDesc': 'Add fresh groceries, market goods, or delicious restaurant meals to start an order.'
+  'market.basketEmptyDesc': 'Add fresh groceries, market goods, or delicious restaurant meals to start an order.',
+  'market.title': 'Marketplace',
+  'market.subtitle': 'Shop products directly from local stores and verified sellers.',
+  'market.becomeSeller': 'Become a Seller',
+  'market.searchPlaceholder': 'Search products, brands, or stores'
 };

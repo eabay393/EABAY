@@ -6,6 +6,7 @@ import {
 import { Order } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
 import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
+import { formatPaymentStatusLabel } from '../../lib/merchantPaymentService';
 
 interface SellerPaymentVerificationProps {
   shopId: string;
@@ -35,27 +36,32 @@ export const SellerPaymentVerification: React.FC<SellerPaymentVerificationProps>
     return isThisShop;
   });
 
+  const PENDING_STATUSES = ['PENDING', 'AWAITING_PAYMENT', 'PAYMENT_SUBMITTED', 'PAYMENT_REFERENCE_SUBMITTED', 'AWAITING_SELLER_VERIFICATION'];
+  const CONFIRMED_STATUSES = ['PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_VERIFIED', 'VERIFIED'];
+
   const pendingVerificationOrders = relevantOrders.filter(
-    o => o.paymentStatus === 'PENDING' || o.paymentStatus === 'PAYMENT_SUBMITTED'
+    o => PENDING_STATUSES.includes(String(o.paymentStatus || '').toUpperCase())
   );
 
-  const verifiedOrders = relevantOrders.filter(o => o.paymentStatus === 'PAID');
+  const verifiedOrders = relevantOrders.filter(
+    o => CONFIRMED_STATUSES.includes(String(o.paymentStatus || '').toUpperCase())
+  );
 
   const handleVerify = (orderId: string) => {
-    updateOrderPaymentStatus(orderId, 'PAID');
+    updateOrderPaymentStatus(orderId, 'PAYMENT_CONFIRMED');
     addAuditLog({
       action: 'UPDATE_STATUS',
       entityId: orderId,
       entityType: 'ORDER',
       performedBy: user?.uid || 'SELLER',
       performedByName: shopName,
-      details: `Payment verified & confirmed by seller.`
+      details: `Payment confirmed by seller.`
     });
     setSelectedProofOrder(null);
   };
 
   const handleReject = (orderId: string) => {
-    updateOrderPaymentStatus(orderId, 'FAILED');
+    updateOrderPaymentStatus(orderId, 'PAYMENT_REJECTED');
     addAuditLog({
       action: 'UPDATE_STATUS',
       entityId: orderId,
@@ -100,22 +106,28 @@ export const SellerPaymentVerification: React.FC<SellerPaymentVerificationProps>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {pendingVerificationOrders.map(order => (
+            {pendingVerificationOrders.map(order => {
+              const statusMeta = formatPaymentStatusLabel(order.paymentStatus);
+              return (
               <div key={order.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-black text-xs text-slate-900">
                       {order.orderNumber || order.id}
                     </span>
-                    <span className="px-2 py-0.5 bg-amber-50 text-amber-800 text-[10px] font-black rounded-md">
+                    <span className={`px-2 py-0.5 border text-[10px] font-black rounded-md ${statusMeta.badgeClass}`}>
+                      {statusMeta.label}
+                    </span>
+                    <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-black rounded-md uppercase">
                       {order.paymentMethod?.replace(/_/g, ' ') || 'MANUAL TRANSFER'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 font-medium">
-                    Customer: <strong className="text-slate-900">{order.customerName}</strong> ({order.customerPhone})
+                    Customer: <strong className="text-slate-900">{order.customerName}</strong> ({order.customerPhone || 'No phone'})
                   </p>
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-[11px] text-slate-500">
                     Amount: <strong className="text-slate-900 font-bold">{currencySymbol}{(order.totalAmount || order.total || 0).toFixed(2)}</strong>
+                    {order.paymentReference ? <> • Ref: <span className="font-mono font-bold text-slate-800">{order.paymentReference}</span></> : null}
                   </p>
                 </div>
 
@@ -135,7 +147,8 @@ export const SellerPaymentVerification: React.FC<SellerPaymentVerificationProps>
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

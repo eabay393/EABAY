@@ -52,8 +52,9 @@ export const HotelDetailModal: React.FC<HotelDetailModalProps> = ({
   const [selectedRoomForBooking, setSelectedRoomForBooking] = useState<Room | null>(null);
 
   // Real-time interactive dates & guests selection state
-  const [checkIn, setCheckIn] = useState<string>(initialCheckIn || '2026-10-15');
-  const [checkOut, setCheckOut] = useState<string>(initialCheckOut || '2026-10-18');
+  const defaultDatePlus = (days: number) => new Date(Date.now() + days * 86400000).toISOString().split('T')[0];
+  const [checkIn, setCheckIn] = useState<string>(() => initialCheckIn || defaultDatePlus(7));
+  const [checkOut, setCheckOut] = useState<string>(() => initialCheckOut || defaultDatePlus(10));
   const [adults, setAdults] = useState<number>(initialGuests?.adults || 2);
   const [children, setChildren] = useState<number>(initialGuests?.children || 0);
   const [onlyFittingRooms, setOnlyFittingRooms] = useState<boolean>(false);

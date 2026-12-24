@@ -1,6 +1,6 @@
 // Firebase Cloud Messaging (FCM) Service for EABAY Super App
-import { app, auth, db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { app, auth, db, isFirebaseConfigured } from '../firebase';
+import { doc, setDoc } from '../firebase';
 import { getAuthHeaders } from '../authHeaders';
 
 export interface FCMNotificationPayload {
@@ -19,22 +19,10 @@ class FCMService {
   public async initialize(): Promise<boolean> {
     if (typeof window === 'undefined') return false;
     if (this.isInitialized) return true;
-
-    try {
-      const { getMessaging, isSupported } = await import('firebase/messaging');
-      const supported = await isSupported();
-      if (!supported) {
-        console.info('FCM: Web Push messaging is not supported in this browser environment.');
-        return false;
-      }
-
-      this.messaging = getMessaging(app);
-      this.isInitialized = true;
-      return true;
-    } catch (err) {
-      console.warn('FCM Initialization Notice:', err);
+    if (!isFirebaseConfigured) {
       return false;
     }
+    return false;
   }
 
   public async requestNotificationPermission(userId?: string): Promise<{

@@ -1,237 +1,353 @@
 import React, { useState } from 'react';
-import { X, Lock, User as UserIcon, AlertCircle, Store, Truck, Briefcase, Bed, Printer, Settings, ShoppingBag, ArrowLeft, MessageSquare, Sparkles } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { auth } from '../lib/firebase';
 import {
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  GoogleAuthProvider,
-  signInWithPopup,
-  sendPasswordResetEmail,
-  sendEmailVerification,
-  updateProfile
-} from 'firebase/auth';
-import { formatFirebaseAuthError, syncSupabaseAuthClaim, upsertFirebaseUserProfile } from '../lib/authHelpers';
+  X,
+  Lock,
+  User as UserIcon,
+  AlertCircle,
+  CheckCircle2,
+  Building2,
+  Upload,
+  Mail,
+  Phone,
+  Globe,
+  MapPin,
+  FileText,
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  Loader2,
+} from 'lucide-react';
+import { useAppStore } from '../store/useAppStore';
 import { EabayLogo } from './common/EabayLogo';
-import { PartnerRegistrationModal } from './auth/PartnerRegistrationModal';
+import {
+  registerBusinessAccount,
+  registerCustomerAccount,
+  resendVerificationEmail,
+  sendPasswordRecoveryEmail,
+  signInWithEmailPassword,
+  signInWithGoogleFirebase,
+} from '../lib/firebaseAuth';
+import { isFirebaseConfigured } from '../lib/firebase';
+import { verifyServerAdminAccess } from '../lib/authHeaders';
+import { SUPPORTED_COUNTRIES } from '../data/countries';
+import { getDashboardTabForRole, resolvePostRegistrationTab } from '../lib/accountRoles';
 
-type AuthMode = 'signin' | 'role_selection' | 'signup' | 'reset';
+type AuthMode = 'signin' | 'signup_customer' | 'signup_business' | 'reset';
+
+const BUSINESS_CATEGORIES = [
+  'Retail & E-Commerce',
+  'Digital Services & Design',
+  'Software & Technology',
+  'Printing & Publishing',
+  'Food & Catering',
+  'Groceries & Essentials',
+  'Hospitality & Hotels',
+  'Logistics & Courier',
+  'Education & Training',
+  'Other',
+];
 
 export const AuthModal: React.FC = () => {
-  const { isAuthModalOpen, setAuthModalOpen, setUser, language, setActiveTab } = useAppStore();
+  const { isAuthModalOpen, setAuthModalOpen, setUser, setActiveTab, setAdminVerification } = useAppStore();
   const [mode, setMode] = useState<AuthMode>('signin');
-  const [selectedRole, setSelectedRole] = useState('customer');
-  const [isPartnerModalOpen, setIsPartnerModalOpen] = useState(false);
 
-  // Common fields
+  // Shared credentials
+  const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [name, setName] = useState('');
+
+  // Personal fields
+  const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [phone, setPhone] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [countryCode, setCountryCode] = useState('ZA');
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+
+  // Business fields
+  const [businessName, setBusinessName] = useState('');
+  const [businessCategory, setBusinessCategory] = useState(BUSINESS_CATEGORIES[0]);
+  const [businessDescription, setBusinessDescription] = useState('');
+  const [businessLocation, setBusinessLocation] = useState('');
+  const [businessLogoFile, setBusinessLogoFile] = useState<File | null>(null);
 
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
-  const [popupBlockedInIframe, setPopupBlockedInIframe] = useState(false);
   const [loading, setLoading] = useState(false);
-
-  const isInIframe = typeof window !== 'undefined' && (() => {
-    try {
-      return window.self !== window.top;
-    } catch {
-      return true;
-    }
-  })();
+  const [showPassword, setShowPassword] = useState(false);
 
   if (!isAuthModalOpen) return null;
 
-  const roles = [
-    { id: 'customer', label: 'Customer', icon: UserIcon, desc: 'Order food, shop, book services...', color: 'text-blue-500', bg: 'bg-blue-100' },
-    { id: 'restaurant', label: 'Restaurant', icon: Store, desc: 'Register your restaurant & menu...', color: 'text-red-500', bg: 'bg-red-100' },
-    { id: 'seller', label: 'Seller / Shop', icon: ShoppingBag, desc: 'Sell your products in the store...', color: 'text-emerald-500', bg: 'bg-emerald-100' },
-    { id: 'rider', label: 'Rider / Courier', icon: Truck, desc: 'Deliver packages and earn...', color: 'text-orange-500', bg: 'bg-orange-100' },
-    { id: 'service', label: 'Service Provider', icon: Settings, desc: 'Offer professional services...', color: 'text-purple-600', bg: 'bg-purple-100' },
-    { id: 'employer', label: 'Job Poster / Employer', icon: Briefcase, desc: 'Post jobs and find talent...', color: 'text-teal-500', bg: 'bg-teal-100' },
-    { id: 'hotel', label: 'Hotel / Accommodation', icon: Bed, desc: 'List your hotel or accommodation...', color: 'text-pink-500', bg: 'bg-pink-100' },
-    { id: 'printing', label: 'Printing Partner', icon: Printer, desc: 'Offer printing services...', color: 'text-slate-500', bg: 'bg-slate-200' },
-  ];
+  const GoogleIcon = () => (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+      <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z" />
+      <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z" />
+      <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+    </svg>
+  );
 
-  const switchMode = (nextMode: AuthMode) => {
+  const selectedCountry = SUPPORTED_COUNTRIES.find((c) => c.code === countryCode) || SUPPORTED_COUNTRIES[0];
+
+  const resetMessages = () => {
     setError('');
     setInfoMessage('');
-    setPopupBlockedInIframe(false);
-    setMode(nextMode);
   };
 
   const handleClose = () => {
     setAuthModalOpen(false);
-    setTimeout(() => {
-      setMode('signin');
-      setError('');
-      setInfoMessage('');
-      setPopupBlockedInIframe(false);
-      setEmail('');
-      setPassword('');
-      setConfirmPassword('');
-      setName('');
-    }, 300);
+    resetMessages();
   };
 
-  const handleEmailAuth = async (e: React.FormEvent) => {
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setInfoMessage('');
-
-    const trimmedEmail = email.trim();
-    const trimmedName = name.trim();
-
-    if (mode === 'signup') {
-      if (!trimmedName) {
-        setError('Please enter your name.');
-        return;
-      }
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Passwords do not match.');
-        return;
-      }
-    }
-
+    resetMessages();
     setLoading(true);
     try {
-      if (mode === 'signup') {
-        const userCredential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
-        await updateProfile(userCredential.user, { displayName: trimmedName });
-
-        const additionalData: Record<string, any> =
-          selectedRole !== 'customer'
-            ? {
-                status: 'APPLICATION_RECEIVED',
-                profileCompleted: true,
-                businessName: trimmedName,
-                isOpen: false,
-              }
-            : {};
-
-        const savedProfile = await upsertFirebaseUserProfile(userCredential.user, {
-          email: trimmedEmail,
-          displayName: trimmedName,
-          role: selectedRole,
-          preferredLanguage: language,
-          ...additionalData,
-        });
-
-        await sendEmailVerification(userCredential.user).catch((verErr) => {
-          console.warn('Email verification dispatch note:', verErr);
-        });
-        void syncSupabaseAuthClaim(userCredential.user);
-
-        setUser(savedProfile);
-        if (savedProfile.role !== 'customer') {
-          setActiveTab('business_dashboard');
-        }
-        handleClose();
-      } else if (mode === 'signin') {
-        const userCredential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
-        const savedProfile = await upsertFirebaseUserProfile(userCredential.user);
-        void syncSupabaseAuthClaim(userCredential.user);
-        setUser(savedProfile);
-        handleClose();
-      } else if (mode === 'reset') {
-        await sendPasswordResetEmail(auth, trimmedEmail);
-        setInfoMessage(`Password reset link sent to ${trimmedEmail}. Please check your inbox and spam folder.`);
-        setMode('signin');
+      const result = await signInWithEmailPassword(identifier, password);
+      if (!result.ok || !result.user) {
+        setError(result.error || 'Could not sign in.');
+        return;
       }
-    } catch (err: any) {
-      setError(formatFirebaseAuthError(err));
+
+      setUser(result.user);
+      const targetTab = result.business
+        ? getDashboardTabForRole(result.user.activeRole || result.user.role)
+        : 'home';
+      setActiveTab(targetTab);
+      handleClose();
+
+      // Run server admin verification non-blockingly so login feels instant
+      void verifyServerAdminAccess()
+        .then((adminCheck) => {
+          setAdminVerification(
+            Boolean(adminCheck.authorized),
+            adminCheck.role || 'VIEWER',
+            adminCheck.permissions || null
+          );
+          if (adminCheck.authorized) {
+            setActiveTab('admin');
+          }
+        })
+        .catch(() => {
+          setAdminVerification(false, 'VIEWER', null);
+        });
     } finally {
       setLoading(false);
     }
   };
 
-  const handleGoogleAuth = async () => {
-    setError('');
-    setInfoMessage('');
-    setPopupBlockedInIframe(false);
+  const handleGoogleSignIn = async () => {
+    resetMessages();
+    if (!isFirebaseConfigured) {
+      setInfoMessage('Google sign-in is disabled in local mode. Please sign in with email and password.');
+      return;
+    }
     setLoading(true);
     try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const userCredential = await signInWithPopup(auth, provider);
-
-      const googleRole = mode === 'signup' ? selectedRole : 'customer';
-      const overrides: Record<string, any> = {
-        role: googleRole,
-        preferredLanguage: language,
-      };
-      if (googleRole !== 'customer') {
-        overrides.status = 'APPLICATION_RECEIVED';
-        overrides.profileCompleted = true;
-        overrides.businessName = userCredential.user.displayName || 'Business Partner';
+      const result = await signInWithGoogleFirebase();
+      if (!result.ok || !result.user) {
+        if (result.cancelled) {
+          setInfoMessage(result.error || 'Google sign-in was cancelled. Click Continue with Google to try again.');
+        } else {
+          setError(result.error || 'Google sign-in failed.');
+        }
+        return;
       }
-
-      const savedProfile = await upsertFirebaseUserProfile(userCredential.user, {
-        // Only apply role/business overrides when creating a brand-new user doc; existing users keep their Firestore profile
-        ...(mode === 'signup' ? overrides : {}),
-      });
-      void syncSupabaseAuthClaim(userCredential.user);
-      setUser(savedProfile);
+      setUser(result.user);
+      const targetTab = result.business
+        ? getDashboardTabForRole(result.user.activeRole || result.user.role)
+        : 'home';
+      setActiveTab(targetTab);
       handleClose();
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      if (
-        isInIframe &&
-        ['auth/popup-blocked', 'auth/popup-closed-by-user', 'auth/cancelled-popup-request', 'auth/internal-error'].includes(code)
-      ) {
-        setPopupBlockedInIframe(true);
+
+      void verifyServerAdminAccess()
+        .then((adminCheck) => {
+          setAdminVerification(
+            Boolean(adminCheck.authorized),
+            adminCheck.role || 'VIEWER',
+            adminCheck.permissions || null
+          );
+          if (adminCheck.authorized) {
+            setActiveTab('admin');
+          }
+        })
+        .catch(() => {
+          setAdminVerification(false, 'VIEWER', null);
+        });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const base = {
+        fullName,
+        username,
+        email,
+        password,
+        phone,
+        whatsapp: whatsapp || phone,
+        country: selectedCountry.name,
+        countryCode: selectedCountry.code,
+        avatarFile,
+      };
+
+      const result =
+        mode === 'signup_business'
+          ? await registerBusinessAccount({
+              ...base,
+              businessName,
+              businessCategory,
+              businessDescription,
+              businessLocation,
+              businessLogoFile,
+            })
+          : await registerCustomerAccount(base);
+
+      if (!result.ok) {
+        setError(result.error || 'Registration failed.');
+        return;
       }
-      setError(formatFirebaseAuthError(err));
+
+      if (result.needsEmailVerification) {
+        setInfoMessage(
+          `Account created! We sent a verification link to ${email.trim().toLowerCase()}. Verify your email, then sign in.${
+            result.warning ? ` (${result.warning})` : ''
+          }`
+        );
+        setMode('signin');
+        setIdentifier(email.trim().toLowerCase());
+        return;
+      }
+
+      if (result.user) {
+        setUser(result.user);
+      }
+
+      if (result.warning) {
+        setInfoMessage(result.warning);
+      }
+
+      if (mode === 'signup_business') {
+        const resolved = resolvePostRegistrationTab({
+          accountType: 'business',
+          role: result.user?.activeRole || result.user?.role,
+          businessCategory,
+        });
+        setActiveTab(resolved.tab);
+      } else {
+        setActiveTab('home');
+      }
+      handleClose();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    setLoading(true);
+    try {
+      const res = await sendPasswordRecoveryEmail(email);
+      if (!res.ok) {
+        setError(res.error || 'Could not send reset email.');
+        return;
+      }
+      setInfoMessage(`Password reset instructions sent to ${email.trim().toLowerCase()}. Check your inbox and spam folder.`);
+      setMode('signin');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    resetMessages();
+    setLoading(true);
+    try {
+      const res = await resendVerificationEmail();
+      if (!res.ok) setError(res.error || 'Could not resend verification email.');
+      else setInfoMessage('Verification link sent to your email address.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 md:p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-300">
-      <div className="bg-white w-full h-full md:h-auto md:max-h-[90vh] md:w-[480px] md:rounded-[40px] shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-8 md:slide-in-from-bottom-4 duration-500">
-        
-        <div className="relative pt-safe bg-white z-10 shrink-0">
-          <div className="flex items-center justify-between p-4 border-b border-slate-100">
-            {mode !== 'role_selection' ? (
-              <button onClick={() => setMode('role_selection')} className="p-2 text-slate-900 hover:bg-slate-100 rounded-full transition-colors">
-                <ArrowLeft className="w-6 h-6" />
-              </button>
-            ) : (
-              <div className="w-10"></div>
-            )}
-            <EabayLogo className="scale-75 origin-center" showSubtext={false} />
-            <button onClick={handleClose} className="p-2 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-full transition-colors">
-              <X className="w-6 h-6" />
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 md:p-4 bg-slate-950/60 backdrop-blur-sm">
+      <div className="bg-white w-full h-full md:h-auto md:max-h-[92vh] md:w-[540px] md:rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+        {/* Top bar */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 shrink-0">
+          {mode !== 'signin' ? (
+            <button
+              type="button"
+              onClick={() => {
+                resetMessages();
+                setMode('signin');
+              }}
+              className="p-2 text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+              aria-label="Back to sign in"
+            >
+              <ArrowLeft className="w-5 h-5" />
             </button>
+          ) : (
+            <div className="w-9" />
+          )}
+          <div className="flex items-center justify-center">
+            <EabayLogo size="sm" showSubtext={false} />
           </div>
-          
-          <div className="px-6 pt-6 pb-2 bg-white">
-            <h2 className="text-[28px] font-black text-[#0F172A] mb-1 leading-tight font-display tracking-tight">
-              {mode === 'signin' ? 'Welcome Back' 
-                : mode === 'signup' ? 'Create Account' 
-                : mode === 'reset' ? 'Reset Password' 
-                : 'Choose Account Type'}
-            </h2>
-            <p className="text-[14px] font-bold text-slate-500 tracking-wide mb-3">
-              {mode === 'signin' ? 'Sign in to place food & store orders'
-                : mode === 'signup' ? `Registering as ${roles.find(r => r.id === selectedRole)?.label || 'Customer'}`
-                : mode === 'reset' ? 'We will send you instructions to reset.'
-                : 'Select your account type or register as merchant'}
-            </p>
+          <button
+            type="button"
+            onClick={handleClose}
+            className="p-2 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+            aria-label="Close authentication modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
-            {/* Quick Mode Navigation Tabs */}
-            <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl mb-2">
+        {/* Mode Switcher */}
+        <div className="px-6 pt-5 pb-3 shrink-0">
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight font-display">
+            {mode === 'signin'
+              ? 'Sign in to EABAY'
+              : mode === 'signup_customer'
+                ? 'Customer Registration'
+                : mode === 'signup_business'
+                  ? 'Business Owner Registration'
+                  : 'Reset Password'}
+          </h2>
+          <p className="text-sm text-slate-500 mt-1">
+            {mode === 'signin'
+              ? 'One account for Marketplace, Food, Hotels, Jobs & Services.'
+              : mode === 'signup_customer'
+                ? 'Create your personal EABAY account to access every section.'
+                : mode === 'signup_business'
+                  ? 'Your personal profile activates immediately while your business is set up.'
+                  : 'Enter your email to receive a password reset link.'}
+          </p>
+
+          {mode !== 'reset' && (
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl mt-4">
               <button
                 type="button"
-                onClick={() => switchMode('signin')}
-                className={`flex-1 py-2 text-xs font-black rounded-xl transition-all cursor-pointer ${
+                onClick={() => {
+                  resetMessages();
+                  setMode('signin');
+                }}
+                className={`py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
                   mode === 'signin' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -240,269 +356,420 @@ export const AuthModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedRole('customer');
-                  switchMode('signup');
+                  resetMessages();
+                  setMode('signup_customer');
                 }}
-                className={`flex-1 py-2 text-xs font-black rounded-xl transition-all cursor-pointer ${
-                  mode === 'signup' && selectedRole === 'customer' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                  mode === 'signup_customer' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Create Account
+                Customer
               </button>
               <button
                 type="button"
-                onClick={() => switchMode('role_selection')}
-                className={`flex-1 py-2 text-xs font-black rounded-xl transition-all cursor-pointer ${
-                  mode === 'role_selection' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                onClick={() => {
+                  resetMessages();
+                  setMode('signup_business');
+                }}
+                className={`py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                  mode === 'signup_business' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Partners
+                Business
               </button>
             </div>
-          </div>
+          )}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 pb-8 bg-white custom-scrollbar">
-          
-          {/* Quick WhatsApp Order Callout (No account needed) */}
-          <div className="mb-4 p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 flex items-center justify-between gap-3 shadow-xs">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <MessageSquare className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="text-xs font-black text-emerald-950">Fast WhatsApp Store Order</h4>
-                <p className="text-[11px] font-medium text-emerald-800">Order from our catalog directly on WhatsApp without registration</p>
-              </div>
-            </div>
-            <a
-              href="https://wa.me/27732154120?text=Hello%20EABAY%2C%20I%20would%20like%20to%20order%20directly%20via%20WhatsApp."
-              target="_blank"
-              rel="noreferrer"
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-xs whitespace-nowrap active:scale-95 transition-transform"
-            >
-              Order Now
-            </a>
-          </div>
-
+        {/* Body */}
+        <div className="px-6 pb-6 overflow-y-auto flex-1 space-y-4">
           {error && (
-            <div className="mb-4 p-3 bg-red-50 text-red-700 rounded-xl space-y-2 text-sm font-bold border border-red-100 shadow-sm">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-              {popupBlockedInIframe && typeof window !== 'undefined' && (
-                <a
-                  href={window.location.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-black transition-colors"
-                >
-                  Open EABAY in a New Tab for Google Sign-In →
-                </a>
-              )}
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <span>{error}</span>
             </div>
           )}
 
           {infoMessage && (
-            <div className="mb-4 p-3 bg-emerald-50 text-emerald-800 rounded-xl flex items-start gap-2 text-sm font-bold border border-emerald-200 shadow-sm">
-              <Sparkles className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600" />
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-800 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
               <span>{infoMessage}</span>
             </div>
           )}
 
-          {mode === 'role_selection' ? (
-            <div className="space-y-3 pt-2 pb-4"> 
-              {/* Comprehensive Merchant Registration CTA */}
-              <div className="p-4 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white rounded-2xl shadow-md border border-slate-700">
-                <div className="flex items-center gap-3 mb-2">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-black shrink-0">
-                    <Store className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-black tracking-tight">Full Partner / Shop Registration</h3>
-                    <p className="text-[11px] text-slate-300">Bank payout, WhatsApp order slip line, & 3 signature items</p>
-                  </div>
+          {mode === 'signin' && (
+            <form onSubmit={handleSignIn} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">Email Address</label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    required
+                    type="email"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
                 </div>
-                <div className="flex items-center gap-2 mt-3">
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">Password</label>
                   <button
                     type="button"
                     onClick={() => {
-                      setSelectedRole('restaurant');
-                      setIsPartnerModalOpen(true);
+                      resetMessages();
+                      setEmail(identifier.includes('@') ? identifier : email);
+                      setMode('reset');
                     }}
-                    className="flex-1 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs rounded-xl shadow-xs transition-all text-center cursor-pointer active:scale-95"
+                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
                   >
-                    Open Merchant Registration Form →
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    required
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
-              {roles.map(role => (
-                <button
-                  key={role.id}
-                  onClick={() => {
-                    setSelectedRole(role.id);
-                    if (role.id === 'restaurant' || role.id === 'seller') {
-                      setIsPartnerModalOpen(true);
-                    } else {
-                      setMode('signup');
-                    }
-                  }}
-                  className="w-full flex items-center p-3.5 bg-slate-50 rounded-2xl hover:bg-slate-100 border border-slate-200 transition-all text-left group cursor-pointer"
-                >
-                  <div className={`w-11 h-11 rounded-xl flex items-center justify-center ${role.bg} ${role.color} mr-3.5 group-hover:scale-105 transition-transform shrink-0`}>
-                    <role.icon className="w-5 h-5" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-bold text-slate-900 text-sm">{role.label}</h3>
-                      {(role.id === 'restaurant' || role.id === 'seller') && (
-                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                          Full Onboarding
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-slate-500 text-xs font-medium truncate mt-0.5">{role.desc}</p>
-                  </div>
-                </button>
-              ))}
-              <div className="mt-8 text-center pb-safe">
-                <span className="text-[14px] font-bold text-slate-500">Already have an account? </span>
-                <button onClick={() => setMode('signin')} className="text-[14px] font-black text-emerald-600 hover:underline">
-                  Sign In
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="pt-2">
-              <form onSubmit={handleEmailAuth} className="space-y-4">
-                {mode === 'signup' && (
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                      <UserIcon className="w-5 h-5 text-slate-400" />
-                    </div>
-                    <input
-                      type="text"
-                      placeholder={selectedRole === 'employer' ? "Your Name / Company Name" : selectedRole === 'customer' || selectedRole === 'rider' ? "Full Name" : "Owner Name"}
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      className="w-full pl-12 pr-4 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white focus:ring-2 focus:ring-[#0F172A]/10 focus:border-[#0F172A] outline-none transition-all font-bold text-[#0F172A] placeholder:text-slate-400"
-                    />
-                  </div>
-                )}
-                
-                <div className="relative">
-                  <input
-                    type="email"
-                    placeholder="Email Address"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full pl-4 pr-4 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white focus:ring-2 focus:ring-[#0F172A]/10 focus:border-[#0F172A] outline-none transition-all font-bold text-[#0F172A] placeholder:text-slate-400"
-                  />
-                </div>
+              <button
+                disabled={loading}
+                type="submit"
+                className="w-full py-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-sm font-black transition-colors cursor-pointer flex items-center justify-center gap-2"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{loading ? 'Signing in...' : 'Sign In'}</span>
+              </button>
 
-                {mode !== 'reset' && (
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                      <Lock className="w-5 h-5 text-slate-400" />
-                    </div>
-                    <input
-                      type="password"
-                      placeholder="Password"
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="w-full pl-12 pr-4 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white focus:ring-2 focus:ring-[#0F172A]/10 focus:border-[#0F172A] outline-none transition-all font-bold text-[#0F172A] placeholder:text-slate-400"
-                    />
-                  </div>
-                )}
-
-                {mode === 'signup' && (
-                  <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                      <Lock className="w-5 h-5 text-slate-400" />
-                    </div>
-                    <input
-                      type="password"
-                      placeholder="Confirm Password"
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full pl-12 pr-4 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white focus:ring-2 focus:ring-[#0F172A]/10 focus:border-[#0F172A] outline-none transition-all font-bold text-[#0F172A] placeholder:text-slate-400"
-                    />
-                  </div>
-                )}
-
-                {mode === 'signin' && (
-                  <div className="flex justify-end pt-1">
-                    <button type="button" onClick={() => setMode('reset')} className="text-[13px] font-black text-[#FBBF24] hover:underline">
-                      Forgot Password?
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-4 mt-2 bg-[#0F172A] hover:bg-[#1E293B] text-white rounded-2xl font-black text-[15px] transition-colors shadow-lg shadow-slate-900/20 flex items-center justify-center"
-                >
-                  {loading ? (
-                    <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-                  ) : mode === 'signin' ? 'Sign In' : mode === 'signup' ? 'Create Account' : 'Send Reset Link'}
-                </button>
-              </form>
-
-              {mode !== 'reset' && (
+              {isFirebaseConfigured ? (
                 <>
-                  <div className="relative flex items-center py-8">
-                    <div className="flex-grow border-t border-slate-200"></div>
-                    <span className="shrink-0 px-4 text-[11px] font-black text-slate-400 uppercase tracking-widest">Or continue with</span>
-                    <div className="flex-grow border-t border-slate-200"></div>
+                  <div className="flex items-center gap-3 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    <span className="h-px bg-slate-200 flex-1" />
+                    <span>or</span>
+                    <span className="h-px bg-slate-200 flex-1" />
                   </div>
-
                   <button
-                    type="button"
-                    onClick={handleGoogleAuth}
                     disabled={loading}
-                    className="w-full flex items-center justify-center gap-2.5 py-3.5 bg-white border border-slate-200 rounded-2xl hover:bg-slate-50 hover:border-slate-300 font-black text-xs text-slate-700 transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    className="w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-60 text-slate-800 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2.5 shadow-2xs"
                   >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                      <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                      <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                      <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                      <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                    </svg>
+                    <GoogleIcon />
                     <span>Continue with Google</span>
                   </button>
                 </>
+              ) : (
+                <p className="text-[11px] text-slate-500 text-center bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                  Local mode: register or sign in with your email and password.
+                </p>
               )}
 
-              <div className="mt-10 text-center text-[14px] font-bold text-slate-500 pb-safe">
-                {mode === 'signin' ? "Don't have an account? " : mode === 'signup' ? "Change account type? " : "Remember your password? "}
-                <button 
+              <div className="flex items-center justify-between pt-2 text-xs text-slate-500">
+                <button
                   type="button"
-                  onClick={() => setMode(mode === 'signin' ? 'role_selection' : mode === 'signup' ? 'role_selection' : 'signin')} 
-                  className="font-black text-emerald-600 hover:underline"
+                  onClick={handleResendVerification}
+                  className="font-semibold hover:text-slate-900 underline cursor-pointer"
                 >
-                  {mode === 'signin' ? 'Sign Up' : mode === 'signup' ? 'Back' : 'Sign In'}
+                  Resend verification email
                 </button>
+                <span>Secured account access</span>
               </div>
-            </div>
+            </form>
+          )}
+
+          {(mode === 'signup_customer' || mode === 'signup_business') && (
+            <form onSubmit={handleRegister} className="space-y-3.5">
+              {isFirebaseConfigured && (
+                <div className="space-y-3 pb-1">
+                  <button
+                    disabled={loading}
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    className="w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-60 text-slate-800 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2.5 shadow-2xs"
+                  >
+                    <GoogleIcon />
+                    <span>
+                      {mode === 'signup_business' ? 'Quick Register with Google' : 'Sign up with Google'}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-3 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    <span className="h-px bg-slate-200 flex-1" />
+                    <span>or with email</span>
+                    <span className="h-px bg-slate-200 flex-1" />
+                  </div>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
+                  <input
+                    required
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Abebe Kebede"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Username *</label>
+                  <input
+                    required
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="abebe_user"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Email Address *</label>
+                <input
+                  required
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Password * (min 8 chars)</label>
+                  <input
+                    required
+                    minLength={8}
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Confirm Password *</label>
+                  <input
+                    required
+                    minLength={8}
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showPassword}
+                  onChange={(e) => setShowPassword(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Show passwords</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <Phone className="w-3 h-3 inline mr-1" />Phone Number *
+                  </label>
+                  <input
+                    required
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+27 73 000 0000"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">WhatsApp Number *</label>
+                  <input
+                    required
+                    type="tel"
+                    value={whatsapp}
+                    onChange={(e) => setWhatsapp(e.target.value)}
+                    placeholder="+27 73 000 0000"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <Globe className="w-3 h-3 inline mr-1" />Country *
+                  </label>
+                  <select
+                    value={countryCode}
+                    onChange={(e) => setCountryCode(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  >
+                    {SUPPORTED_COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.flag} {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Profile Picture</label>
+                  <label className="w-full px-3 py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 flex items-center gap-2 cursor-pointer truncate">
+                    <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">{avatarFile ? avatarFile.name : 'Choose image (optional)'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={(e) => setAvatarFile(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {mode === 'signup_business' && (
+                <div className="pt-3 border-t border-slate-200 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-500">
+                    <Building2 className="w-4 h-4 text-emerald-600" />
+                    <span>Business Verification Details</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Business Name *</label>
+                      <input
+                        required
+                        type="text"
+                        value={businessName}
+                        onChange={(e) => setBusinessName(e.target.value)}
+                        placeholder="Habesha Digital Studio"
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Category *</label>
+                      <select
+                        value={businessCategory}
+                        onChange={(e) => setBusinessCategory(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                      >
+                        {BUSINESS_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      <MapPin className="w-3 h-3 inline mr-1" />Business Location *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={businessLocation}
+                      onChange={(e) => setBusinessLocation(e.target.value)}
+                      placeholder="Johannesburg, South Africa / Bole, Addis Ababa"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      <FileText className="w-3 h-3 inline mr-1" />Business Description *
+                    </label>
+                    <textarea
+                      required
+                      rows={2}
+                      value={businessDescription}
+                      onChange={(e) => setBusinessDescription(e.target.value)}
+                      placeholder="Tell customers what products or digital services you provide."
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none resize-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Business Logo</label>
+                    <label className="w-full px-3 py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 flex items-center gap-2 cursor-pointer truncate">
+                      <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="truncate">{businessLogoFile ? businessLogoFile.name : 'Upload business logo (optional)'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        onChange={(e) => setBusinessLogoFile(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <button
+                disabled={loading}
+                type="submit"
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-sm font-black transition-colors cursor-pointer"
+              >
+                {loading
+                  ? 'Creating account...'
+                  : mode === 'signup_business'
+                    ? 'Register & Submit Business for Verification'
+                    : 'Create Customer Account'}
+              </button>
+              <p className="text-[11px] text-slate-500 text-center flex items-center justify-center gap-1">
+                <UserIcon className="w-3.5 h-3.5" />
+                Administrator accounts can only be assigned by the platform server.
+              </p>
+            </form>
+          )}
+
+          {mode === 'reset' && (
+            <form onSubmit={handleResetPassword} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">Account Email</label>
+                <input
+                  required
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                />
+              </div>
+              <button
+                disabled={loading}
+                type="submit"
+                className="w-full py-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-sm font-black transition-colors cursor-pointer"
+              >
+                {loading ? 'Sending link...' : 'Send Password Recovery Link'}
+              </button>
+            </form>
           )}
         </div>
       </div>
-
-      <PartnerRegistrationModal 
-        isOpen={isPartnerModalOpen} 
-        onClose={() => {
-          setIsPartnerModalOpen(false);
-          handleClose();
-        }} 
-        initialRole={selectedRole} 
-      />
     </div>
   );
 };

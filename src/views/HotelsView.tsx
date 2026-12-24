@@ -47,9 +47,10 @@ export const HotelsView: React.FC<HotelsViewProps> = ({ onOpenOwnerDashboard }) 
   const { t } = useTranslation(language);
 
   // Search parameters
+  const defaultDatePlus = (days: number) => new Date(Date.now() + days * 86400000).toISOString().split('T')[0];
   const [destination, setDestination] = useState('');
-  const [checkIn, setCheckIn] = useState('2026-10-15');
-  const [checkOut, setCheckOut] = useState('2026-10-18');
+  const [checkIn, setCheckIn] = useState(() => defaultDatePlus(7));
+  const [checkOut, setCheckOut] = useState(() => defaultDatePlus(10));
   const [adults, setAdults] = useState(2);
   const [children, setChildren] = useState(0);
   const [roomsCount, setRoomsCount] = useState(1);

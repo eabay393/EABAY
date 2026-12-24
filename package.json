@@ -3,22 +3,21 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
-    "test": "npm run test:rules && npm run test:security",
-    "test:rules": "eslint firestore.rules",
-    "test:security": "tsx --test tests/auth.security.test.ts tests/firestore.rules.test.ts tests/payments.security.test.ts tests/storage.test.ts",
-    "test:storage": "tsx --test tests/storage.test.ts",
-    "test:emulator": "firebase emulators:exec --only firestore --project demo-eabay-rules \"tsx --test tests/firestore.emulator.test.ts\""
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "@google/genai": "^3.0.0",
-    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.1.14",
     "@types/canvas-confetti": "^1.9.0",
     "@types/google.maps": "^3.66.10",

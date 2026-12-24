@@ -1,24 +1,47 @@
-import React, { useState } from 'react';
-import { Store, MapPin, Phone, MessageSquare, Globe, Share2, Eye, Save, Check, Camera, Upload, ExternalLink, CreditCard, Image as ImageIcon } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  MapPin,
+  Phone,
+  MessageSquare,
+  Share2,
+  Eye,
+  Save,
+  Check,
+  Upload,
+  CreditCard,
+  Trash2,
+  AlertCircle,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 import { Restaurant } from '../../types';
 import { cloudStorageService } from '../../lib/storage/cloudStorageService';
+import { BusinessBrandingUploader } from '../common/BusinessBrandingUploader';
+import { StorageUploadStatus } from '../common/StorageUploadStatus';
+import {
+  buildSafeWhatsAppUrl,
+  normalizeSafeExternalUrl,
+  sanitizeSocialLinks,
+} from '../../lib/businessUrls';
 
 interface Props {
   restaurant: Restaurant;
   onUpdateRestaurant: (updates: Partial<Restaurant>) => void;
   onPreviewCustomerView: (restaurantId: string) => void;
+  onReturnToDashboard?: () => void;
 }
 
 export const RestaurantProfileManager: React.FC<Props> = ({
   restaurant,
   onUpdateRestaurant,
-  onPreviewCustomerView
+  onPreviewCustomerView,
+  onReturnToDashboard,
 }) => {
   const [formData, setFormData] = useState({
     name: restaurant.name || '',
     ownerName: restaurant.ownerName || '',
     description: restaurant.description || '',
-    cuisineStr: restaurant.cuisine ? restaurant.cuisine.join(', ') : '',
+    cuisineStr: Array.isArray(restaurant.cuisine) ? restaurant.cuisine.join(', ') : '',
     phone: restaurant.phone || '',
     whatsapp: restaurant.whatsapp || '',
     customerSupportWhatsapp: restaurant.customerSupportWhatsapp || '',
@@ -33,6 +56,7 @@ export const RestaurantProfileManager: React.FC<Props> = ({
     logoUrl: restaurant.logoUrl || '',
     coverUrl: restaurant.coverUrl || '',
     businessCardUrl: restaurant.businessCardUrl || '',
+    galleryImages: Array.isArray(restaurant.galleryImages) ? restaurant.galleryImages : [],
     address: restaurant.location?.address || '',
     city: restaurant.location?.city || '',
     region: restaurant.location?.region || '',
@@ -42,72 +66,152 @@ export const RestaurantProfileManager: React.FC<Props> = ({
   });
 
   const [saved, setSaved] = useState(false);
-  const [uploadingField, setUploadingField] = useState<'logoUrl' | 'coverUrl' | 'businessCardUrl' | null>(null);
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [cardUploading, setCardUploading] = useState(false);
+  const [cardProgress, setCardProgress] = useState(0);
+  const [cardError, setCardError] = useState<string | null>(null);
+  const [cardSuccess, setCardSuccess] = useState<string | null>(null);
 
-  const handleFileUpload = async (field: 'logoUrl' | 'coverUrl' | 'businessCardUrl', e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingField(field);
-    setUploadError(null);
-    const bucket = field === 'coverUrl' ? 'business-banners' : 'restaurant-images';
-    const res = await cloudStorageService.replaceFile(formData[field], file, file.name, bucket, {
-      entityId: restaurant.id,
-      entityType: `restaurant_${field}`,
+  const restaurantGalleryKey = Array.isArray(restaurant.galleryImages)
+    ? restaurant.galleryImages.join('|')
+    : '';
+
+  useEffect(() => {
+    setFormData((prev) => {
+      const nextLogo = restaurant.logoUrl || '';
+      const nextCover = restaurant.coverUrl || '';
+      const nextCard = restaurant.businessCardUrl || '';
+      const nextGallery = restaurantGalleryKey ? restaurantGalleryKey.split('|') : [];
+      const prevGalleryKey = prev.galleryImages.join('|');
+      if (
+        prev.logoUrl === nextLogo &&
+        prev.coverUrl === nextCover &&
+        prev.businessCardUrl === nextCard &&
+        prevGalleryKey === restaurantGalleryKey
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        logoUrl: nextLogo,
+        coverUrl: nextCover,
+        businessCardUrl: nextCard,
+        galleryImages: nextGallery,
+      };
     });
-    if (res.success && res.url) {
-      setFormData(prev => ({ ...prev, [field]: res.url }));
-    } else {
-      setUploadError(res.error || 'Failed to upload restaurant image.');
-    }
-    setUploadingField(null);
+  }, [restaurant.id, restaurant.logoUrl, restaurant.coverUrl, restaurant.businessCardUrl, restaurantGalleryKey]);
+
+  const handleCardUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     e.target.value = '';
+    if (!file) return;
+    setCardUploading(true);
+    setCardProgress(10);
+    setCardError(null);
+    setCardSuccess(null);
+
+    const res = await cloudStorageService.replaceFile(
+      formData.businessCardUrl || undefined,
+      file,
+      file.name,
+      'restaurant-images',
+      {
+        entityId: restaurant.id,
+        entityType: 'restaurant_businessCardUrl',
+        onProgress: setCardProgress,
+      }
+    );
+
+    setCardUploading(false);
+    setCardProgress(0);
+    if (res.success && res.url) {
+      setFormData((prev) => ({ ...prev, businessCardUrl: res.url! }));
+      onUpdateRestaurant({ businessCardUrl: res.url });
+      setCardSuccess('Business card uploaded and saved.');
+    } else {
+      setCardError(res.error || 'Failed to upload business card. Please try again.');
+    }
+  };
+
+  const handleRemoveCard = async () => {
+    const oldUrl = formData.businessCardUrl;
+    setFormData((prev) => ({ ...prev, businessCardUrl: '' }));
+    onUpdateRestaurant({ businessCardUrl: '' });
+    if (oldUrl) {
+      await cloudStorageService.deleteFile(oldUrl).catch(() => {});
+    }
+    setCardSuccess('Business card removed.');
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    setFormData((prev) => ({ ...prev, [name]: value }));
+    if (validationError) setValidationError(null);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const cuisines = formData.cuisineStr.split(',').map(c => c.trim()).filter(Boolean);
+    setValidationError(null);
+
+    const normalizedWebsite = normalizeSafeExternalUrl(formData.website);
+    if (normalizedWebsite === null) {
+      setValidationError('Please enter a valid website URL (starting with https:// or a domain like example.com).');
+      return;
+    }
+
+    const { links: cleanSocials, errors: socialErrors } = sanitizeSocialLinks({
+      facebook: formData.facebook,
+      instagram: formData.instagram,
+      twitter: formData.twitter,
+      tiktok: formData.tiktok,
+      youtube: formData.youtube,
+    });
+    const firstSocialError = Object.values(socialErrors)[0];
+    if (firstSocialError) {
+      setValidationError(firstSocialError);
+      return;
+    }
+
+    const cuisines = formData.cuisineStr
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
 
     onUpdateRestaurant({
-      name: formData.name,
-      ownerName: formData.ownerName,
-      description: formData.description,
+      name: formData.name.trim(),
+      ownerName: formData.ownerName.trim(),
+      description: formData.description.trim(),
       cuisine: cuisines.length > 0 ? cuisines : ['General'],
-      phone: formData.phone,
-      whatsapp: formData.whatsapp,
-      customerSupportWhatsapp: formData.customerSupportWhatsapp,
-      orderWhatsapp: formData.orderWhatsapp,
-      email: formData.email,
-      website: formData.website,
+      phone: formData.phone.trim(),
+      whatsapp: formData.whatsapp.trim(),
+      customerSupportWhatsapp: formData.customerSupportWhatsapp.trim(),
+      orderWhatsapp: formData.orderWhatsapp.trim(),
+      email: formData.email.trim(),
+      website: normalizedWebsite || '',
       logoUrl: formData.logoUrl,
       coverUrl: formData.coverUrl,
       businessCardUrl: formData.businessCardUrl,
-      socialLinks: {
-        facebook: formData.facebook,
-        instagram: formData.instagram,
-        twitter: formData.twitter,
-        tiktok: formData.tiktok,
-        youtube: formData.youtube
-      },
+      galleryImages: formData.galleryImages,
+      socialLinks: cleanSocials,
       location: {
         ...restaurant.location,
-        address: formData.address,
-        city: formData.city,
-        region: formData.region,
-        town: formData.town,
-        district: formData.district,
-        country: formData.country,
-      }
+        address: formData.address.trim(),
+        city: formData.city.trim(),
+        region: formData.region.trim(),
+        town: formData.town.trim(),
+        district: formData.district.trim(),
+        country: formData.country.trim(),
+      },
     });
 
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
   };
+
+  const testWaHref = buildSafeWhatsAppUrl(
+    formData.orderWhatsapp || formData.whatsapp,
+    `Hello ${formData.name || 'Restaurant'}, this is a test order message via EABAY.`
+  );
 
   return (
     <form onSubmit={handleSave} className="space-y-6">
@@ -115,20 +219,22 @@ export const RestaurantProfileManager: React.FC<Props> = ({
       <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-black text-slate-900 leading-tight">Restaurant Profile & Storefront</h2>
-          <p className="text-xs font-bold text-slate-500">How your restaurant appears to customers on EABAY</p>
+          <p className="text-xs font-bold text-slate-500">
+            Manage your commercial storefront banner, logo, gallery photos, website, and contact channels.
+          </p>
         </div>
 
         <div className="flex items-center gap-3 w-full md:w-auto">
           <button
             type="button"
             onClick={() => onPreviewCustomerView(restaurant.id)}
-            className="flex-1 md:flex-initial px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors"
+            className="flex-1 md:flex-initial px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <Eye className="w-4 h-4 text-emerald-600" /> Customer Live Preview
           </button>
           <button
             type="submit"
-            className="flex-1 md:flex-initial px-6 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-emerald-500/20"
+            className="flex-1 md:flex-initial px-6 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-emerald-500/20 cursor-pointer"
           >
             {saved ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
             {saved ? 'Saved!' : 'Save Profile'}
@@ -136,111 +242,110 @@ export const RestaurantProfileManager: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Media Images: Logo, Business Card & Storefront Pictures */}
+      {validationError && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-xs font-bold text-rose-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{validationError}</span>
+        </div>
+      )}
+
+      {/* Storefront Visuals: Logo, Cover Banner & Gallery Photos */}
       <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm space-y-5">
         <div>
           <h3 className="text-sm font-black uppercase tracking-wider text-slate-700">
-            Storefront Visuals, Business Card & Logo
+            Storefront Logo, Cover Banner & Photo Gallery
           </h3>
           <p className="text-xs text-slate-500 font-medium">
-            Upload your professional profile pictures, business card, and official logo. Customers can view your verified business identity across EABAY.
+            Images upload directly to Cloudflare R2 and save automatically to your public storefront.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {/* 1. Official Logo */}
-          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-            <label className="block text-xs font-black text-slate-800 flex items-center gap-1.5">
-              <Store className="w-3.5 h-3.5 text-emerald-600" /> Official Logo
-            </label>
-            {formData.logoUrl ? (
-              <div className="w-20 h-20 rounded-2xl overflow-hidden bg-white border border-slate-200 shadow-xs relative group mx-auto">
-                <img src={formData.logoUrl} alt="Logo" className="w-full h-full object-cover" />
-              </div>
-            ) : (
-              <div className="w-20 h-20 rounded-2xl bg-white border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 mx-auto">
-                <Store className="w-6 h-6 text-slate-300 mb-1" />
-                <span className="text-[9px]">No Logo</span>
-              </div>
-            )}
-            <label className="w-full py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold text-center block cursor-pointer transition-colors">
-              <Upload className="w-3.5 h-3.5 inline mr-1 text-emerald-600" /> Upload Logo File
-              <input type="file" accept="image/*" onChange={(e) => handleFileUpload('logoUrl', e)} className="hidden" />
-            </label>
-            <input
-              type="url"
-              name="logoUrl"
-              value={formData.logoUrl}
-              onChange={handleChange}
-              placeholder="Or paste Logo URL..."
-              className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-[11px] font-medium outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-          </div>
+        <BusinessBrandingUploader
+          entityId={restaurant.id}
+          entityTypePrefix="restaurant"
+          logoBucket="restaurant-images"
+          coverBucket="business-banners"
+          galleryBucket="restaurant-images"
+          logoUrl={formData.logoUrl}
+          coverUrl={formData.coverUrl}
+          galleryImages={formData.galleryImages}
+          onLogoChange={(url, meta) => {
+            setFormData((prev) => ({ ...prev, logoUrl: url }));
+            if (meta?.uploaded) onUpdateRestaurant({ logoUrl: url });
+          }}
+          onCoverChange={(url, meta) => {
+            setFormData((prev) => ({ ...prev, coverUrl: url }));
+            if (meta?.uploaded) onUpdateRestaurant({ coverUrl: url });
+          }}
+          onGalleryChange={(urls, meta) => {
+            setFormData((prev) => ({ ...prev, galleryImages: urls }));
+            if (meta?.uploaded) onUpdateRestaurant({ galleryImages: urls });
+          }}
+          showGallery={true}
+          allowUrlPaste={true}
+        />
 
-          {/* 2. Official Business Card */}
-          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-            <label className="block text-xs font-black text-slate-800 flex items-center gap-1.5">
-              <CreditCard className="w-3.5 h-3.5 text-blue-600" /> Official Business Card
-            </label>
-            {formData.businessCardUrl ? (
-              <div className="h-20 w-32 rounded-xl overflow-hidden bg-white border border-slate-200 shadow-xs relative group mx-auto">
-                <img src={formData.businessCardUrl} alt="Business Card" className="w-full h-full object-cover" />
+        {/* Official Business Card (Optional) */}
+        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              {formData.businessCardUrl ? (
+                <div className="h-16 w-28 rounded-xl overflow-hidden bg-white border border-slate-200 shadow-xs shrink-0">
+                  <img src={formData.businessCardUrl} alt="Business Card" className="w-full h-full object-cover" />
+                </div>
+              ) : (
+                <div className="h-16 w-28 rounded-xl bg-white border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 shrink-0">
+                  <CreditCard className="w-5 h-5 text-slate-300 mb-0.5" />
+                  <span className="text-[9px] font-bold">No Card</span>
+                </div>
+              )}
+              <div>
+                <span className="text-xs font-black text-slate-800 block">
+                  Official Business Card <span className="text-[10px] font-bold text-slate-400 ml-1">(Optional)</span>
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Displayed on your restaurant storefront so guests can save your contact details.
+                </span>
               </div>
-            ) : (
-              <div className="h-20 w-32 rounded-xl bg-white border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 mx-auto">
-                <CreditCard className="w-6 h-6 text-slate-300 mb-1" />
-                <span className="text-[9px]">No Card Uploaded</span>
-              </div>
-            )}
-            <label className="w-full py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold text-center block cursor-pointer transition-colors">
-              <Upload className="w-3.5 h-3.5 inline mr-1 text-blue-600" /> Upload Business Card
-              <input type="file" accept="image/*" onChange={(e) => handleFileUpload('businessCardUrl', e)} className="hidden" />
-            </label>
-            <input
-              type="url"
-              name="businessCardUrl"
-              value={formData.businessCardUrl}
-              onChange={handleChange}
-              placeholder="Or paste Card URL..."
-              className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-[11px] font-medium outline-none focus:ring-2 focus:ring-emerald-500"
-            />
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <label className="px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                {cardUploading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                ) : formData.businessCardUrl ? (
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                )}
+                <span>{cardUploading ? 'Uploading...' : formData.businessCardUrl ? 'Replace Card' : 'Upload Card'}</span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  disabled={cardUploading}
+                  onChange={handleCardUpload}
+                  className="hidden"
+                />
+              </label>
+              {formData.businessCardUrl && (
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveCard()}
+                  className="p-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-xl cursor-pointer"
+                  title="Remove business card"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-
-          {/* 3. Professional Profile & Cover Pictures */}
-          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-            <label className="block text-xs font-black text-slate-800 flex items-center gap-1.5">
-              <ImageIcon className="w-3.5 h-3.5 text-amber-600" /> Storefront Cover & Photos
-            </label>
-            {formData.coverUrl ? (
-              <div className="h-20 w-full rounded-xl overflow-hidden bg-white border border-slate-200 shadow-xs relative group">
-                <img src={formData.coverUrl} alt="Cover Banner" className="w-full h-full object-cover" />
-              </div>
-            ) : (
-              <div className="h-20 w-full rounded-xl bg-white border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400">
-                <ImageIcon className="w-6 h-6 text-slate-300 mb-1" />
-                <span className="text-[9px]">No Cover Photo</span>
-              </div>
-            )}
-            <label className="w-full py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold text-center block cursor-pointer transition-colors">
-              <Upload className="w-3.5 h-3.5 inline mr-1 text-amber-600" /> Upload Cover Photo
-              <input type="file" accept="image/*" onChange={(e) => handleFileUpload('coverUrl', e)} className="hidden" />
-            </label>
-            <input
-              type="url"
-              name="coverUrl"
-              value={formData.coverUrl}
-              onChange={handleChange}
-              placeholder="Or paste Cover URL..."
-              className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-[11px] font-medium outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-          </div>
+          <StorageUploadStatus
+            uploading={cardUploading}
+            progress={cardProgress}
+            label="Uploading business card..."
+            error={cardError}
+            successMessage={cardSuccess}
+          />
         </div>
-        {uploadingField && (
-          <p className="text-xs font-bold text-emerald-700">Uploading image to storage...</p>
-        )}
-        {uploadError && (
-          <p className="text-xs font-bold text-rose-600">{uploadError}</p>
-        )}
       </div>
 
       {/* Basic Info */}
@@ -374,7 +479,7 @@ export const RestaurantProfileManager: React.FC<Props> = ({
       {/* Direct Contact Channels */}
       <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm space-y-4">
         <h3 className="text-sm font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-          <Phone className="w-4 h-4 text-emerald-500" /> Phone & WhatsApp Direct Channels
+          <Phone className="w-4 h-4 text-emerald-500" /> Phone, WhatsApp & Website
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -418,25 +523,19 @@ export const RestaurantProfileManager: React.FC<Props> = ({
               name="orderWhatsapp"
               value={formData.orderWhatsapp}
               onChange={handleChange}
-              placeholder="Where automated order receipts ping"
+              placeholder="Where order receipts ping"
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
             />
-            {(formData.orderWhatsapp || formData.whatsapp) && (
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const num = (formData.orderWhatsapp || formData.whatsapp || '').replace(/[^0-9]/g, '');
-                    if (!num) {
-                      alert('Please enter a WhatsApp number first.');
-                      return;
-                    }
-                    window.open(`https://wa.me/${num}?text=${encodeURIComponent(`Hello ${formData.name}, this is a test order message via EABAY.`)}`, '_blank');
-                  }}
-                  className="text-[11px] font-bold text-green-700 bg-green-50 hover:bg-green-100 border border-green-200 px-3 py-1.5 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            {testWaHref && (
+              <div className="pt-1.5">
+                <a
+                  href={testWaHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] font-bold text-green-700 bg-green-50 hover:bg-green-100 border border-green-200 px-3 py-1.5 rounded-xl inline-flex items-center gap-1.5 transition-colors"
                 >
                   <MessageSquare className="w-3.5 h-3.5 text-green-600" /> Test WhatsApp Connection
-                </button>
+                </a>
               </div>
             )}
           </div>
@@ -453,13 +552,15 @@ export const RestaurantProfileManager: React.FC<Props> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-black text-slate-700 mb-1">Official Website</label>
+            <label className="block text-xs font-black text-slate-700 mb-1">
+              Official Website <span className="text-[10px] font-bold text-slate-400">(Optional)</span>
+            </label>
             <input
-              type="url"
+              type="text"
               name="website"
               value={formData.website}
               onChange={handleChange}
-              placeholder="https://..."
+              placeholder="https://yourrestaurant.com"
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
             />
           </div>
@@ -469,75 +570,84 @@ export const RestaurantProfileManager: React.FC<Props> = ({
       {/* Social Links */}
       <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm space-y-4">
         <h3 className="text-sm font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-          <Share2 className="w-4 h-4 text-emerald-500" /> Social Media Links
+          <Share2 className="w-4 h-4 text-emerald-500" /> Social Media Links (Optional)
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label className="block text-xs font-black text-slate-700 mb-1">Instagram URL</label>
+            <label className="block text-xs font-black text-slate-700 mb-1">Instagram</label>
             <input
-              type="url"
+              type="text"
               name="instagram"
               value={formData.instagram}
               onChange={handleChange}
-              placeholder="https://instagram.com/eabay12"
+              placeholder="@handle or https://instagram.com/..."
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-black text-slate-700 mb-1">Facebook URL</label>
+            <label className="block text-xs font-black text-slate-700 mb-1">Facebook</label>
             <input
-              type="url"
+              type="text"
               name="facebook"
               value={formData.facebook}
               onChange={handleChange}
-              placeholder="https://facebook.com/eabay12"
+              placeholder="page or https://facebook.com/..."
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-black text-slate-700 mb-1">TikTok URL</label>
+            <label className="block text-xs font-black text-slate-700 mb-1">TikTok</label>
             <input
-              type="url"
+              type="text"
               name="tiktok"
               value={formData.tiktok}
               onChange={handleChange}
-              placeholder="https://tiktok.com/@eabay12"
+              placeholder="@handle or https://tiktok.com/..."
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-black text-slate-700 mb-1">Twitter / X URL</label>
+            <label className="block text-xs font-black text-slate-700 mb-1">X / Twitter</label>
             <input
-              type="url"
+              type="text"
               name="twitter"
               value={formData.twitter}
               onChange={handleChange}
-              placeholder="https://x.com/eabay12"
+              placeholder="@handle or https://x.com/..."
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-black text-slate-700 mb-1">YouTube URL</label>
+            <label className="block text-xs font-black text-slate-700 mb-1">YouTube</label>
             <input
-              type="url"
+              type="text"
               name="youtube"
               value={formData.youtube}
               onChange={handleChange}
-              placeholder="https://youtube.com/@eabay12"
+              placeholder="https://youtube.com/@..."
               className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none"
             />
           </div>
         </div>
       </div>
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {onReturnToDashboard && (
+          <button
+            type="button"
+            onClick={onReturnToDashboard}
+            className="px-6 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-sm font-black transition-all cursor-pointer"
+          >
+            Done & Return to Dashboard
+          </button>
+        )}
         <button
           type="submit"
-          className="px-8 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-sm font-black transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-2"
+          className="px-8 py-3 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-sm font-black transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-2 cursor-pointer"
         >
           {saved ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
           {saved ? 'Profile Saved Successfully!' : 'Save All Profile Changes'}

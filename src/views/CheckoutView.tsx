@@ -16,13 +16,25 @@ import { walletService } from '../lib/wallet/walletService';
 import { walletPlusService } from '../lib/wallet/walletPlusService';
 import { useTranslation } from '../lib/i18n';
 import { auth, db } from '../lib/firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, setDoc } from '../lib/firebase';
 import { useGeolocation } from '../hooks/useGeolocation';
 import { whatsAppBusinessService } from '../lib/whatsapp/whatsappService';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { cloudStorageService } from '../lib/storage/cloudStorageService';
 import { StorageUploadStatus } from '../components/common/StorageUploadStatus';
 import { ProtectedFilePreview } from '../components/common/ProtectedFilePreview';
+import { SellerPaymentDetailsCard } from '../components/payments/SellerPaymentDetailsCard';
+import {
+  fetchMerchantPaymentConfig,
+  getEnabledPaymentMethodEntries,
+  normalizeMerchantPaymentConfig,
+  sanitizeSellerWhatsapp,
+  buildOrderPaymentWhatsappMessage,
+  writeMarketplaceNotification,
+  type EnabledPaymentMethodEntry,
+  type MerchantPaymentConfig,
+} from '../lib/merchantPaymentService';
+import { buildSafeWhatsAppUrl } from '../lib/businessUrls';
 
 export const CheckoutView: React.FC = () => {
   const { 
@@ -35,6 +47,7 @@ export const CheckoutView: React.FC = () => {
     currentLocation, 
     setActiveTab, 
     clearCart, 
+    removeFromCart,
     setSelectedOrderId, 
     addOrder,
     countryConfigs,
@@ -59,6 +72,8 @@ export const CheckoutView: React.FC = () => {
   const [serverPaymentCatalog, setServerPaymentCatalog] = useState<
     Record<string, { kind: string; configured: boolean; integrationSupported: boolean; statusDisplay: string }>
   >({});
+  const [sellerPaymentConfig, setSellerPaymentConfig] = useState<MerchantPaymentConfig | null>(null);
+  const [sellerPaymentLoading, setSellerPaymentLoading] = useState(false);
 
   const handlePaymentProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -135,19 +150,123 @@ export const CheckoutView: React.FC = () => {
     syncWithStore: true
   });
 
-  const activeRestaurant = restaurants.find(r => r.id === cartRestaurantId) || DEMO_RESTAURANTS.find(r => r.id === cartRestaurantId);
-  const activeShop = shops.find(s => s.id === cartShopId);
-  const isShopOrGrocery = !!activeShop || cart.some(i => i.itemType === 'PRODUCT');
-  const isGrocery = isShopOrGrocery && (activeShop?.isGroceryStore || activeShop?.storeType === 'GROCERY' || cart.some(i => i.product?.isGrocery));
+  // Detect if cart contains items from multiple distinct sellers so payment details are never mixed
+  const distinctSellerIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of cart) {
+      const id = item.restaurantId || item.shopId || item.product?.shopId;
+      if (id) ids.add(id);
+    }
+    return Array.from(ids);
+  }, [cart]);
+  const hasMultipleSellers = distinctSellerIds.length > 1;
+  const [selectedSellerIdForCheckout, setSelectedSellerIdForCheckout] = useState<string>('');
+  const effectiveSellerId = hasMultipleSellers
+    ? (selectedSellerIdForCheckout && distinctSellerIds.includes(selectedSellerIdForCheckout)
+        ? selectedSellerIdForCheckout
+        : distinctSellerIds[0])
+    : (cartShopId || cartRestaurantId || distinctSellerIds[0] || '');
+  const activeSellerCartItems = useMemo(() => {
+    if (!hasMultipleSellers || !effectiveSellerId) return cart;
+    return cart.filter(
+      (i) => (i.restaurantId || i.shopId || i.product?.shopId) === effectiveSellerId
+    );
+  }, [cart, hasMultipleSellers, effectiveSellerId]);
+
+  const activeRestaurant =
+    restaurants.find((r) => r.id === effectiveSellerId) ||
+    DEMO_RESTAURANTS.find((r) => r.id === effectiveSellerId) ||
+    (!hasMultipleSellers ? restaurants.find((r) => r.id === cartRestaurantId) : undefined);
+  const activeShop =
+    shops.find((s) => s.id === effectiveSellerId) ||
+    (!hasMultipleSellers ? shops.find((s) => s.id === cartShopId) : undefined);
+  const isShopOrGrocery = !!activeShop || activeSellerCartItems.some((i) => i.itemType === 'PRODUCT');
+  const isGrocery =
+    isShopOrGrocery &&
+    (activeShop?.isGroceryStore ||
+      activeShop?.storeType === 'GROCERY' ||
+      activeSellerCartItems.some((i) => i.product?.isGrocery));
   const orderCategory: 'FOOD' | 'GROCERY' | 'SHOP' = isGrocery ? 'GROCERY' : (isShopOrGrocery ? 'SHOP' : 'FOOD');
 
   const activeMerchant = activeShop || activeRestaurant;
-  const storeName = activeShop ? activeShop.name : (activeRestaurant ? activeRestaurant.name : (cart[0]?.shopName || 'Store'));
+  const storeName = activeShop
+    ? activeShop.name
+    : activeRestaurant
+      ? activeRestaurant.name
+      : activeSellerCartItems[0]?.shopName || 'Store';
   const storeDeliveryFee = activeShop ? activeShop.deliveryFee : (activeRestaurant ? activeRestaurant.deliveryFee : 2.50);
   const activeCountry = currentLocation?.countryCode || activeShop?.countryCode || activeRestaurant?.countryCode || 'ZA';
-  
-  const activeCountryConfig = countryConfigs.find(c => c.code === activeCountry) || countryConfigs[0];
+
+  const activeCountryConfig = countryConfigs.find((c) => c.code === activeCountry) || countryConfigs[0];
   const currencySymbol = activeCountryConfig?.currencySymbol || (activeCountry === 'ZA' ? 'R' : activeCountry === 'GB' ? '£' : '$');
+
+  // Fetch authoritative independent payment configuration for this exact merchant
+  React.useEffect(() => {
+    let active = true;
+    const merchantId = activeMerchant?.id;
+    if (!merchantId) {
+      setSellerPaymentConfig(null);
+      setSellerPaymentLoading(false);
+      return;
+    }
+    setSellerPaymentLoading(true);
+    fetchMerchantPaymentConfig(merchantId, true)
+      .then((remote) => {
+        if (!active) return;
+        if (remote) {
+          setSellerPaymentConfig(remote);
+        } else if ((activeMerchant as any)?.paymentSettings) {
+          // Graceful hydration only from THIS merchant's legacy settings (never fake/global accounts)
+          setSellerPaymentConfig(
+            normalizeMerchantPaymentConfig((activeMerchant as any).paymentSettings, {
+              merchantId,
+              merchantType: activeShop ? 'SHOP' : 'RESTAURANT',
+              ownerId: (activeMerchant as any)?.ownerId || '',
+              merchantName: storeName,
+              currency: activeCountryConfig?.currencyCode || 'ZAR',
+              whatsapp:
+                (activeMerchant as any)?.paymentSettings?.whatsapp ||
+                (activeMerchant as any)?.orderWhatsapp ||
+                (activeMerchant as any)?.whatsapp ||
+                '',
+            })
+          );
+        } else {
+          setSellerPaymentConfig(null);
+        }
+      })
+      .catch(() => {
+        if (active) setSellerPaymentConfig(null);
+      })
+      .finally(() => {
+        if (active) setSellerPaymentLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeMerchant?.id, activeShop, storeName, activeCountryConfig?.currencyCode]);
+
+  const sellerEnabledEntries = useMemo(
+    () => getEnabledPaymentMethodEntries(sellerPaymentConfig),
+    [sellerPaymentConfig]
+  );
+
+  const selectedSellerEntry: EnabledPaymentMethodEntry | undefined = useMemo(
+    () => sellerEnabledEntries.find((e) => e.id === paymentProviderId),
+    [sellerEnabledEntries, paymentProviderId]
+  );
+
+  const verifiedSellerWhatsapp = useMemo(
+    () =>
+      sanitizeSellerWhatsapp(
+        sellerPaymentConfig?.whatsapp ||
+          (activeMerchant as any)?.paymentSettings?.whatsapp ||
+          (activeMerchant as any)?.orderWhatsapp ||
+          (activeMerchant as any)?.whatsapp ||
+          (activeMerchant as any)?.phone
+      ),
+    [sellerPaymentConfig?.whatsapp, activeMerchant]
+  );
 
   const userWallet = useMemo(() => {
     return walletService.getWallet(user?.uid || 'current-user');
@@ -178,7 +297,7 @@ export const CheckoutView: React.FC = () => {
     );
   }, [activeMerchant, serviceAreas, currentLocation, activeCountry]);
 
-  const rawSubtotal = cart.reduce((sum, item) => sum + item.itemTotal, 0);
+  const rawSubtotal = activeSellerCartItems.reduce((sum, item) => sum + item.itemTotal, 0);
 
   // Dynamic delivery fee calculation
   const deliveryFeeCalculation = useMemo(() => {
@@ -219,79 +338,34 @@ export const CheckoutView: React.FC = () => {
   );
   const isChapaConfigured = Boolean(serverPaymentCatalog['chapa']?.configured);
 
-  const availableProviders = useMemo(() => {
-    let baseList = allProvidersForCountry;
-    if (acceptedMethods && acceptedMethods.length > 0) {
-      const acceptedIds = acceptedMethods.filter(m => m.isActive).map(m => m.providerId);
-      const filtered = allProvidersForCountry.filter(p => acceptedIds.includes(p.id));
-      if (filtered.length > 0) {
-        baseList = filtered;
-      }
-    }
+  // Only server-configured online gateways (merchant direct methods come strictly from sellerEnabledEntries)
+  const configuredOnlineProviders = useMemo(() => {
+    return allProvidersForCountry.filter(
+      (p) =>
+        !p.requiresProof &&
+        p.type !== 'CASH' &&
+        p.id !== 'cash_on_delivery' &&
+        Boolean(serverPaymentCatalog[p.id]?.configured)
+    );
+  }, [allProvidersForCountry, serverPaymentCatalog]);
 
-    // Keep Cash, Proof transfers, and only server-configured online gateways
-    const activeLaunchList = baseList.filter(isProviderSelectable);
-    const ensured = [...activeLaunchList];
+  const availableProviders = configuredOnlineProviders;
 
-    // Ensure server-configured online gateways supported in this country appear unless explicitly disabled
-    for (const countryProvider of allProvidersForCountry) {
-      if (
-        !countryProvider.requiresProof &&
-        countryProvider.type !== 'CASH' &&
-        countryProvider.id !== 'cash_on_delivery' &&
-        serverPaymentCatalog[countryProvider.id]?.configured
-      ) {
-        const explicitlyDisabled = acceptedMethods?.some(
-          (m) => m.providerId === countryProvider.id && m.isActive === false
-        );
-        if (!explicitlyDisabled && !ensured.some((p) => p.id === countryProvider.id)) {
-          ensured.unshift(countryProvider);
-        }
-      }
-    }
-
-    // Ensure every merchant has Direct Bank Transfer and Cash on Delivery options
-    const bankFallback = allProvidersForCountry.find(p => p.id === 'bank_transfer');
-    if (bankFallback && !ensured.some(p => p.requiresProof)) {
-      ensured.unshift(bankFallback);
-    }
-    const cashFallback = allProvidersForCountry.find(p => p.type === 'CASH' || p.id === 'cash_on_delivery');
-    if (cashFallback && !ensured.some(p => p.type === 'CASH' || p.id === 'cash_on_delivery')) {
-      ensured.push(cashFallback);
-    }
-    return ensured;
-  }, [acceptedMethods, allProvidersForCountry, isProviderSelectable, serverPaymentCatalog]);
-
-  // Auto-select the top available payment method whenever country or server status changes
+  // Auto-select the seller's first configured method (or configured online gateway) when loaded
   React.useEffect(() => {
     if (paymentProviderId === 'wallet' || paymentProviderId === 'bnpl') return;
-    if (availableProviders.length === 0) return;
+    const isSelectedSellerMethod = sellerEnabledEntries.some((e) => e.id === paymentProviderId);
+    const isSelectedOnlineGateway = configuredOnlineProviders.some((p) => p.id === paymentProviderId);
+    if (isSelectedSellerMethod || isSelectedOnlineGateway) return;
 
-    const currentProvider = availableProviders.find(p => p.id === paymentProviderId);
-    if (!currentProvider || !isProviderSelectable(currentProvider)) {
-      const pool = availableProviders;
-      if (activeCountry === 'ET') {
-        const etChoice =
-          pool.find(p => p.id === 'chapa') ||
-          pool.find(p => p.id === 'telebirr') ||
-          pool.find(p => p.id === 'cbe_birr') ||
-          pool.find(p => p.id === 'bank_transfer') ||
-          pool.find(p => p.id === 'cash_on_delivery');
-        setPaymentProviderId(etChoice ? etChoice.id : pool[0].id);
-      } else if (activeCountry === 'KE') {
-        const keChoice = pool.find(p => p.id === 'mpesa') || pool.find(p => p.id === 'bank_transfer') || pool.find(p => p.id === 'cash_on_delivery');
-        setPaymentProviderId(keChoice ? keChoice.id : pool[0].id);
-      } else if (activeCountry === 'ZA') {
-        const zaChoice = pool.find(p => p.id === 'fnb') || pool.find(p => p.id === 'bank_transfer') || pool.find(p => p.id === 'cash_on_delivery');
-        setPaymentProviderId(zaChoice ? zaChoice.id : pool[0].id);
-      } else {
-        const directOrCod = pool.find(p => p.id === 'bank_transfer') || pool.find(p => p.id === 'cash_on_delivery');
-        setPaymentProviderId(directOrCod ? directOrCod.id : pool[0].id);
-      }
+    if (sellerEnabledEntries.length > 0) {
+      setPaymentProviderId(sellerEnabledEntries[0].id);
+    } else if (configuredOnlineProviders.length > 0) {
+      setPaymentProviderId(configuredOnlineProviders[0].id);
     }
-  }, [activeCountry, availableProviders, paymentProviderId, isProviderSelectable]);
+  }, [sellerEnabledEntries, configuredOnlineProviders, paymentProviderId]);
 
-  const selectedProvider = availableProviders.find(p => p.id === paymentProviderId);
+  const selectedProvider = configuredOnlineProviders.find(p => p.id === paymentProviderId);
   const selectedConfig = acceptedMethods?.find(m => m.providerId === paymentProviderId);
 
   // Recalculate order pricing via promotionService (Requirement 20: Backend must recalculate and verify all totals)
@@ -366,32 +440,50 @@ export const CheckoutView: React.FC = () => {
   };
 
   const handleWhatsAppOrder = () => {
-    const itemsSummary = cart.map(i => {
+    const itemsSummary = activeSellerCartItems.map(i => {
       const itemName = i.product ? i.product.name : (i.menuItem ? i.menuItem.name : 'Store Item');
-      return `• ${i.quantity}x ${itemName} (${currencySymbol}${i.itemTotal.toFixed(2)})`;
-    }).join('\n');
+      return `${i.quantity}x ${itemName}`;
+    }).join(', ');
+    const orderNumber = `WA-${Date.now().toString().slice(-6)}`;
     const dest = currentLocation ? `${currentLocation.address || currentLocation.addressLine1 || ''}, ${currentLocation.city}, ${currentLocation.country || currentLocation.countryCode || ''}` : 'Customer delivery address';
-    const message = `🛍️ *NEW EABAY STORE ORDER*\n\n🏬 *Merchant:* ${storeName}\n📍 *Delivery Address:* ${dest}\n\n🛒 *Items:*\n${itemsSummary}\n\n💵 *Subtotal:* ${currencySymbol}${discountsCalculation.subtotal.toFixed(2)}\n🚚 *Delivery:* ${currencySymbol}${discountsCalculation.deliveryFee.toFixed(2)}\n💰 *Total Payable:* ${currencySymbol}${discountsCalculation.finalTotal.toFixed(2)}\n\n👤 *Customer:* ${user?.displayName || 'App Store Customer'} ${user?.phone ? `(${user.phone})` : ''}\n\nPlease confirm my order!`;
+    const message =
+      buildOrderPaymentWhatsappMessage({
+        merchantName: storeName,
+        customerName: user?.displayName || guestName.trim() || 'App Store Customer',
+        orderNumber,
+        itemSummary: itemsSummary || 'Store Order',
+        paymentMethodLabel: selectedSellerEntry?.label || 'Direct WhatsApp Order',
+        paymentReference: paymentReference.trim() || 'Will send slip here',
+        orderAmount: `${currencySymbol}${discountsCalculation.finalTotal.toFixed(2)}`,
+      }) + `\nDelivery Address: ${dest}`;
 
-    const targetPhone = (activeMerchant as any)?.orderWhatsapp || (activeMerchant as any)?.whatsapp || (activeMerchant as any)?.phone || '27732154120';
-    const cleanPhone = targetPhone.replace(/[^0-9]/g, '');
-    const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+    if (!verifiedSellerWhatsapp) {
+      setErrorMsg(`${storeName} has not added a WhatsApp number yet. Please use one of their saved payment methods below.`);
+      return;
+    }
+    const waUrl = buildSafeWhatsAppUrl(verifiedSellerWhatsapp, message);
+    if (!waUrl) {
+      setErrorMsg(`${storeName} has not added a valid WhatsApp number yet.`);
+      return;
+    }
 
     const orderId = 'ORD-WA-' + Math.random().toString(36).substr(2, 8).toUpperCase();
+    const resolvedOwnerId = (activeMerchant as any)?.ownerId || sellerPaymentConfig?.ownerId || undefined;
     const newOrder: Order = {
       id: orderId,
-      orderNumber: `WA-${Date.now().toString().slice(-6)}`,
+      orderNumber,
       customerId: user?.uid || 'guest-whatsapp',
-      customerName: user?.displayName || 'WhatsApp Customer',
-      customerPhone: user?.phone || '',
+      customerName: user?.displayName || guestName.trim() || 'WhatsApp Customer',
+      customerPhone: user?.phone || guestPhone.trim() || '',
       restaurantId: activeRestaurant?.id,
       restaurantName: activeRestaurant?.name,
       shopId: activeShop?.id,
       shopName: activeShop?.name,
+      merchantOwnerId: resolvedOwnerId,
       orderCategory,
       status: 'NEW',
       orderType: 'DELIVERY',
-      items: cart,
+      items: activeSellerCartItems,
       subtotal: discountsCalculation.subtotal,
       deliveryFee: discountsCalculation.deliveryFee,
       platformFee: discountsCalculation.platformFee,
@@ -399,11 +491,13 @@ export const CheckoutView: React.FC = () => {
       totalAmount: discountsCalculation.finalTotal,
       currency: currencySymbol,
       deliveryAddress: currentLocation || undefined,
-      paymentMethod: 'whatsapp_direct',
-      paymentStatus: 'PENDING',
+      paymentMethod: selectedSellerEntry?.id || 'whatsapp_direct',
+      paymentReference: paymentReference.trim() || undefined,
+      paymentProofUrl: paymentProofUrl || undefined,
+      paymentStatus: 'AWAITING_PAYMENT',
       createdAt: Date.now()
     };
-    addOrder(newOrder);
+    addOrder(newOrder, { skipRemoteWrite: Boolean(auth.currentUser) });
 
     if (auth.currentUser) {
       try {
@@ -413,11 +507,26 @@ export const CheckoutView: React.FC = () => {
           { ...newOrder, customerId: auth.currentUser.uid, createdAt: Date.now() },
           { merge: true }
         ).catch(() => {});
+        if (resolvedOwnerId) {
+          void writeMarketplaceNotification({
+            recipientUid: resolvedOwnerId,
+            role: activeShop ? 'seller' : 'restaurant',
+            type: 'NEW_ORDER',
+            title: `New Order #${newOrder.orderNumber}`,
+            message: `${newOrder.customerName} placed a ${orderCategory.toLowerCase()} order (${currencySymbol}${newOrder.totalAmount.toFixed(2)}) for ${itemsSummary}.`,
+            relatedEntityType: 'ORDER',
+            relatedEntityId: orderId,
+            priority: 'HIGH',
+          });
+        }
       } catch (e) {}
     }
 
-    window.open(waUrl, '_blank');
-    clearCart();
+    if (hasMultipleSellers) {
+      activeSellerCartItems.forEach((it) => removeFromCart(it.id));
+    } else {
+      clearCart();
+    }
     setSelectedOrderId(orderId);
     setActiveTab('order_flow');
   };
@@ -470,8 +579,11 @@ export const CheckoutView: React.FC = () => {
         setErrorMsg(`1st installment of ${currencySymbol}${firstInstallment.toFixed(2)} is due today. Insufficient wallet balance (${currencySymbol}${userWallet.balance.toFixed(2)}). Please top up.`);
         return;
       }
-    } else if (selectedProvider?.requiresProof && !trimmedRef && !paymentProofUrl && !sendSlipViaWhatsapp) {
-      setErrorMsg(`Please enter a transfer reference, upload your receipt for ${selectedProvider.name}, or tick "Send slip via WhatsApp after placing order".`);
+    } else if (selectedSellerEntry?.requiresProof && !trimmedRef && !paymentProofUrl && !sendSlipViaWhatsapp) {
+      setErrorMsg(`Please enter a payment reference, upload your proof for ${selectedSellerEntry.label}, or tick "Send proof via WhatsApp after placing order".`);
+      return;
+    } else if (!selectedSellerEntry && !selectedProvider && paymentProviderId !== 'wallet' && paymentProviderId !== 'bnpl') {
+      setErrorMsg(`This seller has not configured payment methods yet. Please wait for ${storeName} to complete Payment Settings.`);
       return;
     }
 
@@ -525,9 +637,9 @@ export const CheckoutView: React.FC = () => {
     }
 
     const isWalletOrBnpl = paymentProviderId === 'wallet' || paymentProviderId === 'bnpl';
-    const isCashOnDelivery = selectedProvider?.type === 'CASH' || paymentProviderId === 'cash_on_delivery';
-    const isManualProof = Boolean(selectedProvider?.requiresProof);
-    const isOnlineGateway = !isWalletOrBnpl && !isCashOnDelivery && !isManualProof;
+    const isCashOnDelivery = paymentProviderId === 'cash' || selectedProvider?.type === 'CASH' || paymentProviderId === 'cash_on_delivery';
+    const isManualProof = Boolean(selectedSellerEntry?.requiresProof);
+    const isOnlineGateway = !isWalletOrBnpl && !isCashOnDelivery && !isManualProof && Boolean(selectedProvider);
 
     if (isWalletOrBnpl && !auth.currentUser) {
       setErrorMsg('Please sign in to pay with EABAY Cash Wallet or EABAY Flex.');
@@ -666,10 +778,14 @@ export const CheckoutView: React.FC = () => {
     }
 
     const derivedPaymentStatus: Order['paymentStatus'] = isCashOnDelivery
-      ? 'PENDING'
+      ? 'AWAITING_PAYMENT'
       : isOnlineGateway
       ? 'PAYMENT_REQUIRED'
-      : 'PAYMENT_SUBMITTED';
+      : (trimmedRef || paymentProofUrl)
+      ? 'PAYMENT_REFERENCE_SUBMITTED'
+      : sendSlipViaWhatsapp
+      ? 'AWAITING_SELLER_VERIFICATION'
+      : 'AWAITING_PAYMENT';
 
     const newOrder: Order = {
       id: orderId,
@@ -681,10 +797,11 @@ export const CheckoutView: React.FC = () => {
       restaurantName: activeRestaurant?.name,
       shopId: activeShop?.id,
       shopName: activeShop?.name,
+      merchantOwnerId: (activeMerchant as any)?.ownerId || sellerPaymentConfig?.ownerId || undefined,
       orderCategory,
       status: 'NEW',
       orderType: 'DELIVERY',
-      items: cart,
+      items: activeSellerCartItems,
       subtotal: authoritativeSubtotal,
       deliveryFee: authoritativeDeliveryFee,
       platformFee: authoritativePlatformFee,
@@ -746,26 +863,45 @@ export const CheckoutView: React.FC = () => {
       authoritativeDiscount
     );
 
-    addOrder(newOrder);
+    addOrder(newOrder, { skipRemoteWrite: Boolean(auth.currentUser) });
 
     // Trigger authenticated WhatsApp Business notification
     whatsAppBusinessService.sendOrderUpdateNotification(newOrder);
 
-    // Persist order to Firestore database for authenticated users
+    // Persist order to Firestore database & notify seller in real time (single authoritative write)
     if (auth.currentUser) {
       try {
         const orderDocRef = doc(db, 'orders', orderId);
         await setDoc(orderDocRef, {
           ...newOrder,
           customerId: auth.currentUser.uid,
-          createdAt: Date.now()
-        });
+          createdAt: newOrder.createdAt || Date.now()
+        }, { merge: true });
+        if (newOrder.merchantOwnerId) {
+          const itemNames = activeSellerCartItems
+            .map((i) => `${i.quantity}x ${i.product?.name || i.menuItem?.name || 'Item'}`)
+            .join(', ');
+          void writeMarketplaceNotification({
+            recipientUid: newOrder.merchantOwnerId,
+            role: activeShop ? 'seller' : 'restaurant',
+            type: newOrder.paymentProofUrl || trimmedRef ? 'PAYMENT_PROOF_SUBMITTED' : 'NEW_ORDER',
+            title: `New Order #${newOrder.orderNumber}`,
+            message: `${newOrder.customerName} ordered ${itemNames} (${currencySymbol}${authoritativeTotal.toFixed(2)}).${trimmedRef ? ` Ref: ${trimmedRef}` : ''}${newOrder.paymentProofUrl ? ' Payment proof attached.' : ''}`,
+            relatedEntityType: 'ORDER',
+            relatedEntityId: orderId,
+            priority: 'HIGH',
+          });
+        }
       } catch (err) {
         console.warn('Firestore order write warning:', err);
       }
     }
 
-    clearCart();
+    if (hasMultipleSellers) {
+      activeSellerCartItems.forEach((it) => removeFromCart(it.id));
+    } else {
+      clearCart();
+    }
     setSelectedOrderId(orderId);
     setIsProcessing(false);
 
@@ -1036,18 +1172,103 @@ export const CheckoutView: React.FC = () => {
             </span>
           </div>
           <div className="mb-4 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 font-medium">
-            {hasConfiguredOnlineGateway ? (
-              <>
-                Choose <strong className="text-slate-900">instant online checkout</strong>
-                {isChapaConfigured ? ' (Chapa: Telebirr, CBE Birr, Awash, Cards)' : ''}, pay directly to{' '}
-                <strong className="text-slate-900">{storeName}</strong>, or use Cash on Delivery / EABAY Cash.
-              </>
-            ) : (
-              <>
-                Pay <strong className="text-slate-900">directly to {storeName}</strong> via bank transfer or mobile money, or select Cash on Delivery / EABAY Cash. Online gateways activate automatically once server credentials are configured.
-              </>
-            )}
+            Pay <strong className="text-slate-900">directly to {storeName}</strong> using only the payment methods configured by this seller. Never send money to another seller&apos;s account.
           </div>
+
+          {hasMultipleSellers && (
+            <div className="mb-4 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-medium space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Your cart has items from <strong>{distinctSellerIds.length} different sellers</strong>. Each seller&apos;s order and payment account is kept completely separate — select which seller to check out now:
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {distinctSellerIds.map((sid) => {
+                  const sShop = shops.find((s) => s.id === sid);
+                  const sRest = restaurants.find((r) => r.id === sid);
+                  const label = sShop?.name || sRest?.name || cart.find((c) => (c.restaurantId || c.shopId || c.product?.shopId) === sid)?.shopName || 'Seller';
+                  const count = cart.filter((c) => (c.restaurantId || c.shopId || c.product?.shopId) === sid).length;
+                  const active = effectiveSellerId === sid;
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      onClick={() => setSelectedSellerIdForCheckout(sid)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-amber-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {label} ({count} item{count === 1 ? '' : 's'})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {sellerPaymentLoading ? (
+            <div className="mb-4 p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2 text-xs font-bold text-slate-600">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+              <span>Loading {storeName}&apos;s saved payment methods...</span>
+            </div>
+          ) : sellerEnabledEntries.length === 0 ? (
+            <div className="mb-4 p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-amber-950 text-xs font-medium space-y-1">
+              <p className="font-black">No seller payment methods published yet for {storeName}</p>
+              <p>
+                {storeName} has not enabled Bank Transfer, Shop2Shop, Kazang, Flash/Voucher, or Cash in their Payment Settings yet. EABAY never displays placeholder accounts or platform support numbers as seller payment info.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3 mb-4">
+              {sellerEnabledEntries.map((entry) => {
+                const isSelected = paymentProviderId === entry.id;
+                return (
+                  <label
+                    key={entry.id}
+                    className={`flex items-center gap-4 p-4 rounded-2xl border cursor-pointer transition-all ${
+                      isSelected
+                        ? 'border-emerald-500 bg-emerald-50/50 shadow-xs'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      className="sr-only"
+                      checked={isSelected}
+                      onChange={() => setPaymentProviderId(entry.id)}
+                    />
+                    <div
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                        isSelected ? 'border-emerald-600' : 'border-slate-300'
+                      }`}
+                    >
+                      {isSelected && <div className="w-2.5 h-2.5 bg-emerald-600 rounded-full" />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`font-black text-sm ${isSelected ? 'text-emerald-950' : 'text-slate-900'}`}>
+                          {entry.label}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">
+                          {storeName}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-500">
+                        {entry.id === 'cash'
+                          ? 'Pay directly in cash to the seller / courier'
+                          : `${entry.secondaryValue ? `${entry.secondaryValue} • ` : ''}Pay directly to ${storeName} and submit proof/reference below`}
+                      </span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
           <div className="space-y-3">
             {/* EABAY Cash Wallet (P28) */}
             <label className={`flex items-center gap-4 p-4 rounded-2xl border cursor-pointer transition-all ${paymentProviderId === 'wallet' ? 'border-emerald-500 bg-emerald-50/60 shadow-xs' : 'border-slate-100 bg-slate-50 hover:border-slate-300'}`}>
@@ -1266,74 +1487,17 @@ export const CheckoutView: React.FC = () => {
             </button>
           </div>
 
-          {/* Payment Instructions & Reference */}
-          {selectedProvider && selectedProvider.requiresProof && (
+          {/* Selected Seller Payment Details (Authoritative from Seller's Saved Config Only) */}
+          {selectedSellerEntry && (
             <div className="mt-6 p-5 bg-gradient-to-br from-emerald-50 to-teal-50/60 rounded-2xl border border-emerald-200/80 animate-in fade-in slide-in-from-top-2 space-y-4">
-              <div className="flex items-center justify-between">
-                <h4 className="font-black text-emerald-950 text-sm flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-emerald-600" />
-                  <span>{selectedProvider.name} Payment Details for {storeName}</span>
-                </h4>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-800">
-                  Proof Required
-                </span>
-              </div>
-              
-              {/* Registered Bank / Payout Information */}
-              {(() => {
-                const bDetails = (activeMerchant as any)?.paymentSettings?.bankTransferDetails;
-                const bHolder = selectedConfig?.accountHolder || bDetails?.accountName || (activeMerchant as any)?.ownerName || storeName;
-                const bAccount = selectedConfig?.accountNumber || bDetails?.accountNumber || (activeMerchant as any)?.paymentSettings?.accountNumber;
-                const bBank = selectedConfig?.bankName || bDetails?.bankName || selectedProvider.name;
-                const bBranch = selectedConfig?.branchCode || bDetails?.branch;
-                const slipPhone = (activeMerchant as any)?.paymentSettings?.whatsapp || (activeMerchant as any)?.customerSupportWhatsapp || (activeMerchant as any)?.orderWhatsapp || (activeMerchant as any)?.whatsapp || '27732154120';
+              <SellerPaymentDetailsCard
+                merchantName={storeName}
+                entry={selectedSellerEntry}
+                sellerWhatsapp={verifiedSellerWhatsapp}
+                whatsappPrefillText={`Hello ${storeName}, I am placing an EABAY order (${currencySymbol}${discountsCalculation.finalTotal.toFixed(2)}) via ${selectedSellerEntry.label}.`}
+              />
 
-                return (
-                  <div className="space-y-3">
-                    <div className="p-4 bg-white/95 rounded-2xl border border-emerald-200/80 shadow-2xs space-y-2 text-xs">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
-                        <div>
-                          <span className="text-[10px] font-black uppercase text-slate-400 block">Bank / Institution:</span>
-                          <strong className="text-slate-900 font-black text-sm">{bBank}</strong>
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-black uppercase text-slate-400 block">Account / Till Number:</span>
-                          {bAccount ? (
-                            <strong className="text-emerald-700 font-mono font-black text-sm">{bAccount}</strong>
-                          ) : (
-                            <span className="text-amber-800 font-bold text-xs">Confirm account / till via store WhatsApp below</span>
-                          )}
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-black uppercase text-slate-400 block">Account Holder:</span>
-                          <strong className="text-slate-900 font-black">{bHolder}</strong>
-                        </div>
-                        {bBranch && (
-                          <div>
-                            <span className="text-[10px] font-black uppercase text-slate-400 block">Branch Code:</span>
-                            <strong className="text-slate-900 font-black">{bBranch}</strong>
-                          </div>
-                        )}
-                        <div className="sm:col-span-2 pt-1 border-t border-slate-100 flex items-center justify-between">
-                          <div>
-                            <span className="text-[10px] font-black uppercase text-slate-400 block">WhatsApp for Payment Slip:</span>
-                            <span className="font-mono font-bold text-slate-800 text-xs">+{slipPhone.replace(/[^0-9]/g, '')}</span>
-                          </div>
-                          <a
-                            href={`https://wa.me/${slipPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hello ${storeName}, I am preparing to pay for my EABAY order via ${selectedProvider.name}. Please confirm your account details.`)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>WhatsApp Store</span>
-                          </a>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+              {selectedSellerEntry.requiresProof && (
 
               <div className="space-y-3">
                 <div>
@@ -1417,6 +1581,7 @@ export const CheckoutView: React.FC = () => {
                   </p>
                 </div>
               </div>
+              )}
             </div>
           )}
         </div>

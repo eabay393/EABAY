@@ -36,9 +36,14 @@ export const NotificationCenter: React.FC<Props> = ({ onClose, isModal = false }
 
   useEffect(() => {
     refreshNotifications();
-    const interval = setInterval(refreshNotifications, 3000);
+    if (user?.uid) {
+      notificationService.loadUserNotifications(user.uid).then(() => {
+        refreshNotifications();
+      }).catch(() => {});
+    }
+    const interval = setInterval(refreshNotifications, 5000);
     return () => clearInterval(interval);
-  }, [userId, role, selectedCategory]);
+  }, [userId, user?.uid, role, selectedCategory]);
 
   const handleMarkAsRead = async (id: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();

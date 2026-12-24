@@ -1116,7 +1116,7 @@ export async function resolveAndPriceStoredOrder(params: {
           ok: false,
           httpStatus: 400,
           errorCode: 'ZERO_PAYABLE_TOTAL',
-          error: 'Free digital card orders do not require a gateway payment.',
+          error: 'Free orders do not require a gateway payment.',
         };
       }
 

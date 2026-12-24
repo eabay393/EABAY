@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ShieldCheck, CheckCircle2, XCircle, AlertTriangle, Search, FileText, DollarSign, Clock, Eye } from 'lucide-react';
 import { Order } from '../../types';
 import { ProtectedFilePreview } from '../common/ProtectedFilePreview';
+import { formatPaymentStatusLabel } from '../../lib/merchantPaymentService';
 
 interface Props {
   orders: Order[];
@@ -19,17 +20,22 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
   const [proofModalOrder, setProofModalOrder] = useState<Order | null>(null);
   const [rejectReason, setRejectReason] = useState('Payment reference was not found in our bank account');
 
+  const PENDING_STATUSES = ['PENDING', 'AWAITING_PAYMENT', 'PAYMENT_SUBMITTED', 'PAYMENT_REFERENCE_SUBMITTED', 'AWAITING_SELLER_VERIFICATION'];
+  const CONFIRMED_STATUSES = ['PAYMENT_VERIFIED', 'PAYMENT_CONFIRMED', 'VERIFIED', 'PAID'];
+  const REJECTED_STATUSES = ['PAYMENT_REJECTED', 'FAILED'];
+
   const verificationOrders = orders.filter(order => {
-    if (filter === 'PENDING') return order.paymentStatus === 'PAYMENT_SUBMITTED';
-    if (filter === 'VERIFIED') return order.paymentStatus === 'PAYMENT_VERIFIED' || order.paymentStatus === 'PAID';
-    if (filter === 'REJECTED') return order.paymentStatus === 'PAYMENT_REJECTED';
+    const st = String(order.paymentStatus || '').toUpperCase();
+    if (filter === 'PENDING') return PENDING_STATUSES.includes(st);
+    if (filter === 'VERIFIED') return CONFIRMED_STATUSES.includes(st);
+    if (filter === 'REJECTED') return REJECTED_STATUSES.includes(st);
     return true;
   });
 
-  const pendingCount = orders.filter(o => o.paymentStatus === 'PAYMENT_SUBMITTED').length;
+  const pendingCount = orders.filter(o => PENDING_STATUSES.includes(String(o.paymentStatus || '').toUpperCase())).length;
 
   const handleApprove = (order: Order) => {
-    onUpdatePaymentStatus(order.id, 'PAYMENT_VERIFIED');
+    onUpdatePaymentStatus(order.id, 'PAYMENT_CONFIRMED');
     if (order.status === 'NEW') {
       onUpdateOrderStatus(order.id, 'ACCEPTED');
     }
@@ -75,7 +81,8 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
       ) : (
         <div className="grid gap-4">
           {verificationOrders.map(order => {
-            const isPending = order.paymentStatus === 'PAYMENT_SUBMITTED';
+            const isPending = PENDING_STATUSES.includes(String(order.paymentStatus || '').toUpperCase());
+            const statusMeta = formatPaymentStatusLabel(order.paymentStatus);
 
             return (
               <div
@@ -83,17 +90,13 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
                 className="bg-white rounded-3xl border border-slate-100 shadow-sm p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5"
               >
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1.5">
+                  <div className="flex flex-wrap items-center gap-2 mb-1.5">
                     <span className="font-black text-slate-900 text-base">{order.orderNumber}</span>
-                    <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-full ${
-                      order.paymentStatus === 'PAYMENT_SUBMITTED' ? 'bg-amber-100 text-amber-800 animate-pulse' :
-                      order.paymentStatus === 'PAYMENT_VERIFIED' || order.paymentStatus === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
-                      'bg-rose-100 text-rose-800'
-                    }`}>
-                      {order.paymentStatus}
+                    <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-full border ${statusMeta.badgeClass}`}>
+                      {statusMeta.label}
                     </span>
                     <span className="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md uppercase">
-                      {order.paymentMethod}
+                      {order.paymentMethod?.replace(/_/g, ' ')}
                     </span>
                   </div>
 
@@ -156,8 +159,8 @@ export const RestaurantPaymentVerification: React.FC<Props> = ({
                       </button>
                     </>
                   ) : (
-                    <span className="text-xs font-bold text-slate-400">
-                      Completed: {order.paymentStatus}
+                    <span className="text-xs font-bold text-slate-500">
+                      Status: {statusMeta.label}
                     </span>
                   )}
                 </div>

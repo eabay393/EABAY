@@ -162,7 +162,7 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
         const withoutDefaultPlaceholder = prev.filter(url => url !== DEFAULT_PLACEHOLDER);
         return [...withoutDefaultPlaceholder, ...uploadedUrls];
       });
-      setImageUploadSuccess(`Uploaded ${uploadedUrls.length} product image${uploadedUrls.length > 1 ? 's' : ''} to Supabase.`);
+      setImageUploadSuccess(`Uploaded ${uploadedUrls.length} product image${uploadedUrls.length > 1 ? 's' : ''}.`);
     }
     setIsUploadingImage(false);
     e.target.value = '';
@@ -171,7 +171,7 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
   const handleRemoveImage = async (index: number) => {
     const targetUrl = formImages[index];
     setFormImages(formImages.filter((_, idx) => idx !== index));
-    if (targetUrl && (extractStorageFileId(targetUrl) || targetUrl.includes('/storage/v1/object/') || targetUrl.startsWith('supabase://'))) {
+    if (targetUrl && (extractStorageFileId(targetUrl) || targetUrl.includes('/api/local-files/'))) {
       await cloudStorageService.deleteFile(targetUrl).catch(() => {});
     }
   };
@@ -221,7 +221,16 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
   const handleSaveProduct = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const priceNum = parseFloat(formPrice) || 0;
+    const priceNum = parseFloat(formPrice);
+    if (!formName.trim()) {
+      setImageUploadError('Please enter a product title.');
+      return;
+    }
+    if (!Number.isFinite(priceNum) || priceNum <= 0) {
+      setImageUploadError('Please enter a valid price greater than zero.');
+      return;
+    }
+    setImageUploadError(null);
     const salePriceNum = formSalePrice ? parseFloat(formSalePrice) : undefined;
     const stockNum = parseInt(formStock, 10) || 0;
     const lowStockNum = parseInt(formLowStockThreshold, 10) || 5;
@@ -410,7 +419,10 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
                         <div className="flex items-center gap-3">
                           <img
                             src={product.images?.[0] || 'https://images.unsplash.com/photo-1559525839-b184a4d698c7?q=80&w=100&auto=format&fit=crop'}
-                            alt=""
+                            alt={product.name}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1559525839-b184a4d698c7?q=80&w=100&auto=format&fit=crop';
+                            }}
                             className="w-12 h-12 rounded-xl object-cover border border-slate-100 shrink-0"
                           />
                           <div className="max-w-[220px]">
@@ -798,15 +810,40 @@ export const SellerProducts: React.FC<SellerProductsProps> = ({
                 {/* Images List */}
                 <div className="flex flex-wrap gap-2 pt-1">
                   {formImages.map((img, idx) => (
-                    <div key={idx} className="relative w-16 h-16 rounded-xl overflow-hidden border border-slate-200 group">
-                      <img src={img} alt="" className="w-full h-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveImage(idx)}
-                        className="absolute inset-0 bg-red-600/70 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    <div key={`${img}-${idx}`} className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 group">
+                      <img
+                        src={img}
+                        alt={`Product photo ${idx + 1}`}
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1559525839-b184a4d698c7?q=80&w=120&auto=format&fit=crop';
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+                      {idx === 0 && (
+                        <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-slate-900/80 text-white text-[9px] font-bold rounded">
+                          Main
+                        </span>
+                      )}
+                      <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 transition-opacity">
+                        {idx !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setFormImages(prev => [prev[idx], ...prev.filter((_, i) => i !== idx)])}
+                            className="px-1.5 py-1 bg-white text-slate-900 rounded text-[9px] font-bold cursor-pointer"
+                            title="Set as main image"
+                          >
+                            Main
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveImage(idx)}
+                          className="p-1.5 bg-red-600 text-white rounded cursor-pointer"
+                          title="Remove image"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -9,7 +9,6 @@ import {
   FAQArticle,
   CountrySupportContact
 } from '../../types';
-import { INITIAL_FAQ_ARTICLES, INITIAL_SUPPORT_TICKETS } from '../../data/supportData';
 import { SUPPORTED_COUNTRIES, GLOBAL_SUPPORT_CONTACT } from '../../data/countries';
 import { notificationService } from '../notifications/notificationService';
 
@@ -17,7 +16,7 @@ const STORAGE_KEY_TICKETS = 'eabay_support_tickets_v1';
 
 class SupportService {
   private tickets: SupportTicket[] = [];
-  private faqArticles: FAQArticle[] = [...INITIAL_FAQ_ARTICLES];
+  private faqArticles: FAQArticle[] = [];
 
   constructor() {
     this.loadTickets();
@@ -25,7 +24,7 @@ class SupportService {
 
   private loadTickets() {
     if (typeof window === 'undefined') {
-      this.tickets = [...INITIAL_SUPPORT_TICKETS];
+      this.tickets = [];
       return;
     }
 
@@ -34,11 +33,11 @@ class SupportService {
       if (stored) {
         this.tickets = JSON.parse(stored);
       } else {
-        this.tickets = [...INITIAL_SUPPORT_TICKETS];
+        this.tickets = [];
         this.saveTickets();
       }
     } catch {
-      this.tickets = [...INITIAL_SUPPORT_TICKETS];
+      this.tickets = [];
     }
   }
 
