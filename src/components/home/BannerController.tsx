@@ -226,22 +226,28 @@ export const BannerController: React.FC<BannerControllerProps> = ({
 
   // Country-specific cultural assets and banners
   const bannerData = useMemo(() => {
-    if (activeCountry === 'ET') {
+    const isAmharic = language === 'am';
+    if (activeCountry === 'ET' || isAmharic) {
       return {
         countryCode: 'ET',
-        countryName: 'Ethiopia',
+        countryName: isAmharic ? 'ኢትዮጵያ' : 'Ethiopia',
         flag: '🇪🇹',
         secondaryFlag: '🌍',
-        unionBadge: 'African Union Headquarters • Addis Ababa',
+        unionBadge: isAmharic ? 'የአፍሪካ ህብረት ዋና መሥሪያ ቤት • አዲስ አበባ' : 'African Union Headquarters • Addis Ababa',
         currencySymbol: 'Br',
         currencyCode: 'ETB',
         amharicGreeting: 'እንኳን ወደ ኢአባይ በደህና መጡ!',
-        headline: 'Addis Ababa Premier Food, Buna & Cultural Marketplace',
-        subtext: 'Authentic Habesha culinary feasts, fresh Yirgacheffe coffee ceremonies, traditional fasting platters, and express 25-minute delivery across Bole, Kazanchis, and Piazza.',
-        localHighlight: 'Bole, Kazanchis, Piazza & Old Airport Express Delivery',
-        paymentHighlight: 'telebirr & CBE Birr Instant Checkout',
+        headline: isAmharic ? 'የአዲስ አበባ ምርጥ ምግብ፣ ቡና እና የባህል ገበያ' : 'Addis Ababa Premier Food, Buna & Cultural Marketplace',
+        subtext: isAmharic ? 'የኢትዮጵያ ባህላዊ ምግቦች፣ የይርጋጨፌ ቡና ስነ-ስርዓት፣ የጾም በያይነቱ ማዕድ እና በቦሌ፣ በካዛንቺስ እና በፒያሳ ፈጣን ማድረስ።' : 'Authentic Habesha culinary feasts, fresh Yirgacheffe coffee ceremonies, traditional fasting platters, and express 25-minute delivery across Bole, Kazanchis, and Piazza.',
+        localHighlight: isAmharic ? 'ቦሌ፣ ካዛንቺስ፣ ፒያሳ እና ኦልድ ኤርፖርት ፈጣን ማድረስ' : 'Bole, Kazanchis, Piazza & Old Airport Express Delivery',
+        paymentHighlight: isAmharic ? 'ቴሌብር እና ሲቢኢ ብር ፈጣን ክፍያ' : 'telebirr & CBE Birr Instant Checkout',
         themeGradient: 'from-[#052e16] via-[#064e3b] to-[#022c22]',
-        cultureHighlights: [
+        cultureHighlights: isAmharic ? [
+          '☕ የይርጋጨፌ ባህላዊ ቡና እና ጀበና',
+          '🥘 የዶሮ ወጥ፣ ሲጋ ቲብስ እና ተፈ እንጀራ',
+          '🌱 100% የጾም በያይነቱ ማዕድ',
+          '🍯 የተሰመመ ቅቤ፣ የይርጋለም ጠጅ እና ፉል'
+        ] : [
           '☕ Hand-Roasted Yirgacheffe Buna & Clay Jabena',
           '🥘 Doro Wat, Siga Tibs & Teff Injera',
           '🌱 100% Tsom Beyaynetu Vegan Platters',
@@ -253,11 +259,11 @@ export const BannerController: React.FC<BannerControllerProps> = ({
             title: 'Addis Habesha Royal Feast',
             amharicTitle: 'የአዲስ አበባ ልዩ የበዓል ድግስ',
             category: 'FEAST',
-            description: 'Doro Wat with boiled farm eggs, spicy Siga Tibs, Shiro, Ayib cottage cheese, and warm layered Teff Injera.',
+            description: isAmharic ? 'የዶሮ ወጥ ከእንቁላል፣ ቅመም አጠኑ ቲብስ፣ ሽሮ፣ አﻴﺐ እና ለስላሳ የተፈ እንጀራ።' : 'Doro Wat with boiled farm eggs, spicy Siga Tibs, Shiro, Ayib cottage cheese, and warm layered Teff Injera.',
             price: 420,
             currencySymbol: 'Br',
             image: 'https://images.unsplash.com/photo-1541518763669-27fef04b14ea?q=80&w=900&auto=format&fit=crop',
-            badge: '⭐ Most Popular',
+            badge: isAmharic ? '⭐ በጣም ተወዳጅ' : '⭐ Most Popular',
             restaurantId: 'r1',
             restaurantName: 'Bole Traditional Habesha Kitchen',
             tags: ['Authentic', 'Doro Wat', 'Teff Injera']
@@ -267,11 +273,11 @@ export const BannerController: React.FC<BannerControllerProps> = ({
             title: 'Yirgacheffe Buna Ceremony Hamper',
             amharicTitle: 'የይርጋጨፌ ባህላዊ የቡና ስነ-ስርዓት',
             category: 'COFFEE',
-            description: 'Freshly roasted Grade-1 Yirgacheffe Arabica beans, traditional clay Jabena, frankincense incense & salted popcorn.',
+            description: isAmharic ? 'አዲስ የተጠበሰ የይርጋጨፌ ቡና ፍሬዎች፣ የሸክላ ጀበና፣ እጣን እና በቆሎ።' : 'Freshly roasted Grade-1 Yirgacheffe Arabica beans, traditional clay Jabena, frankincense incense & salted popcorn.',
             price: 310,
             currencySymbol: 'Br',
             image: 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?q=80&w=900&auto=format&fit=crop',
-            badge: '☕ Cultural Heritage',
+            badge: isAmharic ? '☕ የባህል ቅርስ' : '☕ Cultural Heritage',
             restaurantId: 'r1',
             restaurantName: 'Addis Artisan Coffee Roasters',
             tags: ['Specialty Coffee', 'Jabena', 'Organic']
@@ -281,11 +287,11 @@ export const BannerController: React.FC<BannerControllerProps> = ({
             title: 'Tsom Beyaynetu Vegan Platter',
             amharicTitle: 'የጾም በያይነቱ ልዩ ማዕድ',
             category: 'FOOD',
-            description: '8-dish traditional vegan assortment: Misir Wat, Kik Alicha, Gomen, Fosolia, Timatim Salata & whole Teff Injera.',
+            description: isAmharic ? '8 ዓይነት የጾም ምግቦች፡ ምስር ወጥ፣ kik አሊቻ፣ ጎመን፣ fasolia እና ሙሉ እንጀራ።' : '8-dish traditional vegan assortment: Misir Wat, Kik Alicha, Gomen, Fosolia, Timatim Salata & whole Teff Injera.',
             price: 280,
             currencySymbol: 'Br',
             image: 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?q=80&w=900&auto=format&fit=crop',
-            badge: '🌱 100% Vegan Fasting',
+            badge: isAmharic ? '🌱 100% የጾም ምግብ' : '🌱 100% Vegan Fasting',
             restaurantId: 'r1',
             restaurantName: 'Kazanchis Cultural Veggie Table',
             tags: ['Fasting', 'Healthy', 'Injera']
@@ -295,11 +301,11 @@ export const BannerController: React.FC<BannerControllerProps> = ({
             title: 'Addis Morning Chechebsa & Ful',
             amharicTitle: 'የጠዋት ቁርስ ጨጨብሳ እና ፉል',
             category: 'FOOD',
-            description: 'Warm shredded flatbread tossed in spiced clarified kibe & honey, served with slow-cooked fava bean Ful and spiced tea.',
+            description: isAmharic ? 'በቅቤ እና ማር የተለወሰ ጨጨብሳ ከፉል ጋር።' : 'Warm shredded flatbread tossed in spiced clarified kibe & honey, served with slow-cooked fava bean Ful and spiced tea.',
             price: 210,
             currencySymbol: 'Br',
             image: 'https://images.unsplash.com/photo-1525351484163-7529414344d8?q=80&w=900&auto=format&fit=crop',
-            badge: '☀️ Fresh Morning Combo',
+            badge: isAmharic ? '☀️ የጠዋት ቁርስ' : '☀️ Fresh Morning Combo',
             restaurantId: 'r1',
             restaurantName: 'Piazza Morning Bakery & Cafe',
             tags: ['Breakfast', 'Kibe', 'Honey']
@@ -308,20 +314,20 @@ export const BannerController: React.FC<BannerControllerProps> = ({
       };
     }
 
-    // Default: South Africa
+    // Default / South Africa
     return {
       countryCode: 'ZA',
-      countryName: 'South Africa',
+      countryName: isAmharic ? 'ደቡብ አፍሪካ' : 'South Africa',
       flag: '🇿🇦',
-      secondaryFlag: '🇪🇹', // Explicitly requested: South Africa shows Ethiopian brotherhood flag and African Union
-      unionBadge: 'African Union Fraternity • South Africa & Ethiopia Gateway',
+      secondaryFlag: '🇪🇹',
+      unionBadge: isAmharic ? 'የአፍሪካ ህብረት ወንድማማችነት • የደቡብ አፍሪካ እና ኢትዮጵያ መተላለፊያ' : 'African Union Fraternity • South Africa & Ethiopia Gateway',
       currencySymbol: 'R',
       currencyCode: 'ZAR',
-      amharicGreeting: 'Welcome to EABAY South Africa!',
-      headline: 'Mzansi Braai, Sandton Gourmet & Authentic Ethiopian Addis Platters',
-      subtext: 'Celebrate African unity with South African heritage braai, succulent biltong, fresh grocers, alongside authentic Addis Ababa Habesha dining delivered in Sandton, Rosebank & Cape Town.',
-      localHighlight: 'Sandton Central, Rosebank & Cape Town City Bowl Express',
-      paymentHighlight: 'Card, Instant Ozow EFT, FNB Pay & Cash',
+      amharicGreeting: isAmharic ? 'እንኳን ወደ ኢአባይ ደቡብ አፍሪካ በደህና መጡ!' : 'Welcome to EABAY South Africa!',
+      headline: isAmharic ? 'የሳንድተን ብራኢ፣ የምግብ ዓይነቶች እና የኢትዮጵያ እንጀራ' : 'Mzansi Braai, Sandton Gourmet & Authentic Ethiopian Addis Platters',
+      subtext: isAmharic ? 'የደቡብ አፍሪካ እና የኢትዮጵያ ባህላዊ ምግቦች በሳንድተን፣ ሮዝባንክ እና ኬፕ ታውን ይድረሱ።' : 'Celebrate African unity with South African heritage braai, succulent biltong, fresh grocers, alongside authentic Addis Ababa Habesha dining delivered in Sandton, Rosebank & Cape Town.',
+      localHighlight: isAmharic ? 'ሳንድተን ሴንትራል እና ኬፕ ታውን ፈጣን ማድረስ' : 'Sandton Central, Rosebank & Cape Town City Bowl Express',
+      paymentHighlight: isAmharic ? 'ካርድ፣ ኦዞው ኢኤፍቲ እና በጥሬ ገንዘብ ክፍያ' : 'Card, Instant Ozow EFT, FNB Pay & Cash',
       themeGradient: 'from-[#0F172A] via-[#022c22] to-[#14532d]',
       cultureHighlights: [
         '🥩 Premium Boerewors, Karoo Biltong & Droëwors',

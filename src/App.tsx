@@ -36,7 +36,7 @@ const SearchView = lazy(() => import('./views/SearchView').then((m) => ({ defaul
 const FoodView = lazy(() => import('./views/FoodView').then((m) => ({ default: m.FoodView })));
 const RestaurantDetailsView = lazy(() => import('./views/RestaurantDetailsView').then((m) => ({ default: m.RestaurantDetailsView })));
 const CartView = lazy(() => import('./views/CartView').then((m) => ({ default: m.CartView })));
-const CheckoutView = lazy(() => import('./views/CheckoutView').then((m) => ({ default: m.CheckoutView })));
+const CheckoutView = lazyWithRetry(() => import('./views/CheckoutView').then((m) => ({ default: m.CheckoutView })));
 const OrderFlowView = lazy(() => import('./views/OrderFlowView').then((m) => ({ default: m.OrderFlowView })));
 const OrdersView = lazy(() => import('./views/OrdersView').then((m) => ({ default: m.OrdersView })));
 const ShopView = lazy(() => import('./views/ShopView').then((m) => ({ default: m.ShopView })));
@@ -710,7 +710,7 @@ export default function App() {
   if (isAdminUser && activeTab === 'admin') {
     return (
       <MapsWrapper apiKey={mapsApiKey}>
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900 selection:bg-emerald-500/20">
+        <div className="min-h-dvh flex flex-col bg-slate-50 font-sans text-slate-900 selection:bg-emerald-500/20">
           {quotaBanner}
           <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-bold border-b border-slate-800">
             <div className="flex items-center gap-2">
@@ -762,7 +762,7 @@ export default function App() {
   if (showBusinessDashboard) {
     return (
       <MapsWrapper apiKey={mapsApiKey}>
-        <div className="min-h-screen bg-slate-50 font-sans text-slate-900 selection:bg-emerald-500/20">
+        <div className="min-h-dvh flex flex-col bg-slate-50 font-sans text-slate-900 selection:bg-emerald-500/20">
           {quotaBanner}
           <div className="bg-[#0F172A] text-white px-4 py-2 flex items-center justify-between gap-3 text-xs font-bold border-b border-slate-800 flex-wrap">
             <div className="flex items-center gap-2">
@@ -808,7 +808,7 @@ export default function App() {
 
   return (
     <MapsWrapper apiKey={mapsApiKey}>
-      <div className="min-h-screen bg-slate-50 font-sans selection:bg-emerald-500/20 text-slate-900 w-full max-w-[100vw] overflow-x-hidden">
+      <div className="min-h-dvh bg-slate-50 font-sans selection:bg-emerald-500/20 text-slate-900 w-full max-w-full overflow-x-clip">
         {quotaBanner}
         {isBusinessUser && (
           <div className="bg-emerald-800 text-white px-4 py-1.5 flex items-center justify-between gap-2 text-xs font-bold flex-wrap">
@@ -847,7 +847,7 @@ export default function App() {
         )}
         <Header />
 
-        <main className="min-h-[calc(100vh-130px)] pb-24 lg:pb-0 w-full max-w-full overflow-x-hidden">
+        <main className="min-h-[calc(100dvh-130px)] pb-24 lg:pb-0 w-full max-w-full overflow-x-clip">
           <ErrorBoundary
             key={activeTab}
             fallbackTitle="Unable to load this section"

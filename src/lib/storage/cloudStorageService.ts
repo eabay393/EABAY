@@ -302,11 +302,29 @@ class LocalCloudStorageClient {
       };
     }
 
+    const inferMimeFromName = (name: string): string => {
+      const lower = name.toLowerCase();
+      if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+      if (lower.endsWith('.png')) return 'image/png';
+      if (lower.endsWith('.webp')) return 'image/webp';
+      if (lower.endsWith('.gif')) return 'image/gif';
+      if (lower.endsWith('.pdf')) return 'application/pdf';
+      return '';
+    };
+
+    const normalizeMime = (raw: string): string => {
+      const lower = raw.trim().toLowerCase();
+      if (lower === 'image/jpg' || lower === 'image/pjpeg') return 'image/jpeg';
+      return lower;
+    };
+
+    const effectiveMime = normalizeMime(file.type) || inferMimeFromName(filename);
+
     const allowed = isPrivate
       ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']
       : ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
-    if (file.type && !allowed.includes(file.type.toLowerCase())) {
+    if (effectiveMime && !allowed.includes(effectiveMime)) {
       return {
         success: false,
         provider: 'LOCAL',
@@ -337,24 +355,99 @@ class LocalCloudStorageClient {
       };
     }
 
-    const formData = new FormData();
-    formData.append('file', file, filename);
-    formData.append('filename', filename);
-    formData.append('mimeType', file.type || 'application/octet-stream');
-    formData.append('bucket', bucket);
-    if (options.entityId) formData.append('entityId', options.entityId);
-    if (options.entityType) formData.append('entityType', options.entityType);
-    if (options.previousFileId) formData.append('replacePreviousFileId', options.previousFileId);
-    if (options.previousUrl) formData.append('replacePreviousUrl', options.previousUrl);
-    if (options.deduplicate === false) formData.append('deduplicate', 'false');
+    const parseUploadResponse = (
+      xhr: XMLHttpRequest
+    ): { result: StorageUploadResult; retryWithJson: boolean } => {
+      const contentType = (xhr.getResponseHeader('content-type') || '').toLowerCase();
+      const rawText = (xhr.responseText || '').trim();
+      const looksLikeHtml =
+        contentType.includes('text/html') ||
+        /^<!doctype\s+html/i.test(rawText) ||
+        /^<html[\s>]/i.test(rawText);
 
-    options.onProgress?.(20);
+      let data: any = null;
+      if (rawText && !looksLikeHtml) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
 
-    try {
-      const response = await new Promise<StorageUploadResult>((resolve) => {
+      if (xhr.status >= 200 && xhr.status < 300 && data && data.success) {
+        options.onProgress?.(100);
+        return {
+          retryWithJson: false,
+          result: {
+            ...(data as StorageUploadResult),
+            filename: data.filename || filename,
+            signedUrl: data.signedUrl || data.url,
+            storageReference:
+              data.storageReference ||
+              (data.bucket && data.objectPath ? `${data.bucket}/${data.objectPath}` : data.fileId),
+          },
+        };
+      }
+
+      if (looksLikeHtml) {
+        return {
+          retryWithJson: xhr.status >= 200 && xhr.status < 300,
+          result: {
+            success: false,
+            provider: 'LOCAL',
+            errorCode: 'UNEXPECTED_HTML_RESPONSE',
+            error:
+              `The upload request reached a web page instead of the upload server (HTTP ${xhr.status}). ` +
+              'Please refresh the page, confirm you are signed in, and try again.',
+          },
+        };
+      }
+
+      if (data === null && xhr.status >= 200 && xhr.status < 300) {
+        const formatLabel = contentType ? contentType.split(';')[0] : 'empty response';
+        return {
+          retryWithJson: true,
+          result: {
+            success: false,
+            provider: 'LOCAL',
+            errorCode: 'NON_JSON_RESPONSE',
+            error: `Upload server returned an unexpected response (${formatLabel}, HTTP ${xhr.status}). Please try again.`,
+          },
+        };
+      }
+
+      const fallbackMsg = xhr.status
+        ? `Upload failed (HTTP ${xhr.status}). Please try again.`
+        : 'Could not upload file. Please try again.';
+      return {
+        retryWithJson: false,
+        result: {
+          success: false,
+          provider: 'LOCAL',
+          errorCode: data?.errorCode || 'UPLOAD_FAILED',
+          error: data?.error || data?.message || fallbackMsg,
+        },
+      };
+    };
+
+    const sendMultipartUpload = () =>
+      new Promise<{ result: StorageUploadResult; retryWithJson: boolean }>((resolve) => {
+        const formData = new FormData();
+        formData.append('file', file, filename);
+        formData.append('filename', filename);
+        formData.append('mimeType', effectiveMime || 'application/octet-stream');
+        formData.append('bucket', bucket);
+        if (options.entityId) formData.append('entityId', options.entityId);
+        if (options.entityType) formData.append('entityType', options.entityType);
+        if (options.previousFileId) formData.append('replacePreviousFileId', options.previousFileId);
+        if (options.previousUrl) formData.append('replacePreviousUrl', options.previousUrl);
+        if (options.deduplicate === false) formData.append('deduplicate', 'false');
+
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/storage/upload');
+        xhr.timeout = 60000;
         xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        xhr.setRequestHeader('Accept', 'application/json');
 
         xhr.upload.onprogress = (evt) => {
           if (evt.lengthComputable && evt.total > 0) {
@@ -363,47 +456,105 @@ class LocalCloudStorageClient {
           }
         };
 
-        xhr.onload = () => {
-          let data: any = {};
-          try {
-            data = JSON.parse(xhr.responseText || '{}');
-          } catch {
-            data = {};
-          }
-          if (xhr.status >= 200 && xhr.status < 300 && data.success) {
-            options.onProgress?.(100);
-            resolve({
-              ...(data as StorageUploadResult),
-              filename: data.filename || filename,
-              signedUrl: data.signedUrl || data.url,
-              storageReference: data.storageReference || (data.bucket && data.objectPath ? `${data.bucket}/${data.objectPath}` : data.fileId),
-            });
-          } else {
-            const fallbackMsg = xhr.status
-              ? `Upload failed (HTTP ${xhr.status}). Please try again.`
-              : 'Could not upload file. Please try again.';
-            resolve({
+        xhr.onload = () => resolve(parseUploadResponse(xhr));
+
+        xhr.onerror = () =>
+          resolve({
+            retryWithJson: false,
+            result: {
               success: false,
               provider: 'LOCAL',
-              errorCode: data.errorCode || 'UPLOAD_FAILED',
-              error: data.error || fallbackMsg,
-            });
-          }
-        };
+              errorCode: 'NETWORK_ERROR',
+              error: 'Upload failed due to a network error. Please check your connection and try again.',
+            },
+          });
 
-        xhr.onerror = () => {
+        xhr.ontimeout = () =>
+          resolve({
+            retryWithJson: false,
+            result: {
+              success: false,
+              provider: 'LOCAL',
+              errorCode: 'UPLOAD_TIMEOUT',
+              error: 'Upload timed out. Please check your connection and try again.',
+            },
+          });
+
+        xhr.send(formData);
+      });
+
+    const blobToBase64 = (input: Blob): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const commaIdx = result.indexOf(',');
+          resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(input);
+      });
+
+    const sendJsonBase64Upload = async (): Promise<StorageUploadResult> => {
+      const base64Data = await blobToBase64(file);
+      return new Promise<StorageUploadResult>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/storage/upload');
+        xhr.timeout = 60000;
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        xhr.setRequestHeader('Content-Type', 'application/json');
+        xhr.setRequestHeader('Accept', 'application/json');
+
+        xhr.onload = () => resolve(parseUploadResponse(xhr).result);
+        xhr.onerror = () =>
           resolve({
             success: false,
             provider: 'LOCAL',
             errorCode: 'NETWORK_ERROR',
             error: 'Upload failed due to a network error. Please check your connection and try again.',
           });
-        };
+        xhr.ontimeout = () =>
+          resolve({
+            success: false,
+            provider: 'LOCAL',
+            errorCode: 'UPLOAD_TIMEOUT',
+            error: 'Upload timed out. Please check your connection and try again.',
+          });
 
-        xhr.send(formData);
+        xhr.send(
+          JSON.stringify({
+            filename,
+            base64Data,
+            mimeType: effectiveMime || undefined,
+            bucket,
+            entityId: options.entityId,
+            entityType: options.entityType,
+            replacePreviousFileId: options.previousFileId,
+            replacePreviousUrl: options.previousUrl,
+            deduplicate: options.deduplicate,
+          })
+        );
       });
+    };
 
-      return response;
+    options.onProgress?.(20);
+
+    try {
+      const attempt = await sendMultipartUpload();
+      if (attempt.result.success) {
+        return attempt.result;
+      }
+
+      // If a proxy returned HTTP 200 HTML/non-JSON for multipart/form-data, retry once via JSON base64.
+      if (attempt.retryWithJson && file.size <= 11 * 1024 * 1024) {
+        const fallbackAttempt = await sendJsonBase64Upload();
+        if (fallbackAttempt.success) {
+          return fallbackAttempt;
+        }
+        return fallbackAttempt;
+      }
+
+      return attempt.result;
     } catch (err: any) {
       return {
         success: false,

@@ -31,9 +31,16 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isEabayAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'eabayesa@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isEabayAdmin() ||
         (
           request.auth.token.get('email_verified', false) == true &&
           request.auth.token.get('email', '') is string &&
@@ -114,44 +121,122 @@ service cloud.firestore {
         ((field in inc) && (field in ext) && inc[field] == ext[field]);
     }
 
+    function isPendingUserStatus(val) {
+      return val is string && val in [
+        'DRAFT',
+        'PENDING',
+        'PENDING_SUBMISSION',
+        'PENDING_VERIFICATION',
+        'APPLICATION_RECEIVED',
+        'UNDER_REVIEW',
+        'VERIFICATION_REQUIRED',
+        'DOCUMENTS_REQUIRED'
+      ];
+    }
+
+    function isPendingPrivateStatus(val) {
+      return val is string && val in [
+        'draft',
+        'pending',
+        'pending_submission',
+        'pending_verification',
+        'application_received',
+        'under_review',
+        'verification_required',
+        'documents_required'
+      ];
+    }
+
+    function isLockedStatus(data, field) {
+      return (field in data) && (
+        !(data[field] is string) ||
+        data[field].trim().upper() in ['APPROVED', 'VERIFIED', 'SUSPENDED']
+      );
+    }
+
+    function isSafeNonAdminRoles(data) {
+      return (!('role' in data) || isValidClientRole(data.role)) &&
+        (!('activeRole' in data) || isValidClientRole(data.activeRole)) &&
+        (!('roles' in data) || (
+          data.roles is list &&
+          data.roles.size() <= 10 &&
+          data.roles.hasOnly([
+            'customer',
+            'restaurant',
+            'restaurant_owner',
+            'seller',
+            'rider',
+            'service',
+            'service_provider',
+            'employer',
+            'hotel',
+            'hotel_manager',
+            'printing',
+            'printer'
+          ])
+        ));
+    }
+
     function isSafeNonAdminUserStatusCreate(data) {
-      return (!('status' in data) || !(data.status in ['APPROVED', 'SUSPENDED', 'REJECTED'])) &&
+      return isSafeNonAdminRoles(data) &&
+        (!('status' in data) || isPendingUserStatus(data.status)) &&
         (!('isVerified' in data) || data.isVerified == false) &&
-        (!('verificationStatus' in data) || !(data.verificationStatus in ['APPROVED', 'VERIFIED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('verificationStatus' in data) || isPendingUserStatus(data.verificationStatus)) &&
         (!('driverVerified' in data) || data.driverVerified == false) &&
-        (!('driverVerificationStatus' in data) || !(data.driverVerificationStatus in ['APPROVED', 'VERIFIED', 'SUSPENDED', 'REJECTED'])) &&
+        (!('driverVerificationStatus' in data) || isPendingUserStatus(data.driverVerificationStatus)) &&
+        !('isAdmin' in data) &&
+        !('admin' in data) &&
+        !('isSuperAdmin' in data) &&
+        !('superAdmin' in data) &&
+        !('verified' in data) &&
+        !('businessVerified' in data) &&
+        !('ownerVerified' in data) &&
+        !('documentsVerified' in data) &&
         !('approvedAt' in data) &&
         !('reviewedAt' in data) &&
         !('reviewedBy' in data) &&
         !('reviewedByName' in data) &&
-        !('rejectionReason' in data);
+        !('rejectionReason' in data) &&
+        !('verificationNotes' in data) &&
+        !('requestedDocumentsNote' in data);
     }
 
     function isSafeNonAdminUserStatusUpdate(inc, ext) {
-      return (
+      return isSafeNonAdminRoles(inc) &&
+      (
         isFieldUnchanged('status', inc, ext) || (
-          (!('status' in ext) || !(ext.status in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
-          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          !isLockedStatus(ext, 'status') &&
+          !isLockedStatus(ext, 'verificationStatus') &&
           ('status' in inc) &&
-          inc.status in ['DRAFT', 'PENDING_SUBMISSION', 'PENDING_VERIFICATION', 'APPLICATION_RECEIVED', 'UNDER_REVIEW', 'VERIFICATION_REQUIRED', 'DOCUMENTS_REQUIRED']
+          isPendingUserStatus(inc.status)
         )
       ) &&
       isFieldUnchanged('isVerified', inc, ext) &&
       (
         isFieldUnchanged('verificationStatus', inc, ext) || (
-          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
-          (!('status' in ext) || !(ext.status in ['SUSPENDED', 'APPROVED', 'VERIFIED'])) &&
+          !isLockedStatus(ext, 'verificationStatus') &&
+          !isLockedStatus(ext, 'status') &&
           ('verificationStatus' in inc) &&
-          inc.verificationStatus in ['DRAFT', 'PENDING_SUBMISSION', 'PENDING_VERIFICATION', 'APPLICATION_RECEIVED', 'UNDER_REVIEW', 'VERIFICATION_REQUIRED', 'DOCUMENTS_REQUIRED']
+          isPendingUserStatus(inc.verificationStatus)
         )
       ) &&
       isFieldUnchanged('driverVerified', inc, ext) &&
       isFieldUnchanged('driverVerificationStatus', inc, ext) &&
+      isFieldUnchanged('isAdmin', inc, ext) &&
+      isFieldUnchanged('admin', inc, ext) &&
+      isFieldUnchanged('isSuperAdmin', inc, ext) &&
+      isFieldUnchanged('superAdmin', inc, ext) &&
+      isFieldUnchanged('verified', inc, ext) &&
+      isFieldUnchanged('businessVerified', inc, ext) &&
+      isFieldUnchanged('ownerVerified', inc, ext) &&
+      isFieldUnchanged('documentsVerified', inc, ext) &&
       isFieldUnchanged('approvedAt', inc, ext) &&
       isFieldUnchanged('reviewedAt', inc, ext) &&
       isFieldUnchanged('reviewedBy', inc, ext) &&
       isFieldUnchanged('reviewedByName', inc, ext) &&
-      isFieldUnchanged('rejectionReason', inc, ext);
+      isFieldUnchanged('rejectionReason', inc, ext) &&
+      isFieldUnchanged('verificationNotes', inc, ext) &&
+      isFieldUnchanged('requestedDocumentsNote', inc, ext);
     }
 
     function isSafeNonAdminBusinessCreate(data) {
@@ -206,9 +291,23 @@ service cloud.firestore {
     }
 
     function isSafeNonAdminPrivateDocCreate(data) {
-      return (!('verificationStatus' in data) || !(data.verificationStatus in ['verified', 'approved', 'suspended', 'rejected', 'VERIFIED', 'APPROVED', 'SUSPENDED', 'REJECTED'])) &&
+      return (!('verificationStatus' in data) || isPendingPrivateStatus(data.verificationStatus)) &&
         (!('isVerified' in data) || data.isVerified == false) &&
         (!('publishingEnabled' in data) || data.publishingEnabled == false) &&
+        !('status' in data) &&
+        !('role' in data) &&
+        !('activeRole' in data) &&
+        !('roles' in data) &&
+        !('isAdmin' in data) &&
+        !('admin' in data) &&
+        !('isSuperAdmin' in data) &&
+        !('superAdmin' in data) &&
+        !('verified' in data) &&
+        !('businessVerified' in data) &&
+        !('ownerVerified' in data) &&
+        !('documentsVerified' in data) &&
+        !('driverVerified' in data) &&
+        !('driverVerificationStatus' in data) &&
         !('approvedAt' in data) &&
         !('reviewedAt' in data) &&
         !('reviewedBy' in data) &&
@@ -221,9 +320,9 @@ service cloud.firestore {
     function isSafeNonAdminPrivateDocUpdate(inc, ext) {
       return (
         isFieldUnchanged('verificationStatus', inc, ext) || (
-          (!('verificationStatus' in ext) || !(ext.verificationStatus in ['verified', 'approved', 'suspended', 'VERIFIED', 'APPROVED', 'SUSPENDED'])) &&
+          !isLockedStatus(ext, 'verificationStatus') &&
           ('verificationStatus' in inc) &&
-          !(inc.verificationStatus in ['verified', 'approved', 'suspended', 'rejected', 'VERIFIED', 'APPROVED', 'SUSPENDED', 'REJECTED'])
+          isPendingPrivateStatus(inc.verificationStatus)
         )
       ) &&
       isFieldUnchanged('isVerified', inc, ext) &&
@@ -231,6 +330,20 @@ service cloud.firestore {
         isFieldUnchanged('publishingEnabled', inc, ext) ||
         (('publishingEnabled' in inc) && inc.publishingEnabled == false)
       ) &&
+      isFieldUnchanged('status', inc, ext) &&
+      isFieldUnchanged('role', inc, ext) &&
+      isFieldUnchanged('activeRole', inc, ext) &&
+      isFieldUnchanged('roles', inc, ext) &&
+      isFieldUnchanged('isAdmin', inc, ext) &&
+      isFieldUnchanged('admin', inc, ext) &&
+      isFieldUnchanged('isSuperAdmin', inc, ext) &&
+      isFieldUnchanged('superAdmin', inc, ext) &&
+      isFieldUnchanged('verified', inc, ext) &&
+      isFieldUnchanged('businessVerified', inc, ext) &&
+      isFieldUnchanged('ownerVerified', inc, ext) &&
+      isFieldUnchanged('documentsVerified', inc, ext) &&
+      isFieldUnchanged('driverVerified', inc, ext) &&
+      isFieldUnchanged('driverVerificationStatus', inc, ext) &&
       isFieldUnchanged('approvedAt', inc, ext) &&
       isFieldUnchanged('reviewedAt', inc, ext) &&
       isFieldUnchanged('reviewedBy', inc, ext) &&
@@ -253,43 +366,43 @@ service cloud.firestore {
     // Users & Isolated Private Subcollections (PII Isolation)
     // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || isEabayAdmin());
+      allow list: if isAdmin() || isEabayAdmin();
       allow create: if isValidId(userId) && isValidUserProfileWrite(incoming(), userId) && (
-        isAdmin() || (
+        isAdmin() || isEabayAdmin() || (
           isOwner(userId) &&
           (!('role' in incoming()) || incoming().role != 'admin') &&
           isSafeNonAdminUserStatusCreate(incoming())
         )
       );
       allow update: if isValidId(userId) && isValidUserProfileWrite(incoming(), userId) && (
-        isAdmin() || (
+        isAdmin() || isEabayAdmin() || (
           isOwner(userId) &&
           (!('uid' in incoming()) || !('uid' in existing()) || incoming().uid == existing().uid) &&
           (!('role' in incoming()) || incoming().role != 'admin') &&
           isSafeNonAdminUserStatusUpdate(incoming(), existing())
         )
       );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && (isAdmin() || isEabayAdmin());
 
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) || isAdmin();
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin() || isEabayAdmin());
+        allow list: if isOwner(userId) || isAdmin() || isEabayAdmin();
         allow create: if isValidId(userId) && isValidId(docId) && incoming() is map && (
-          isAdmin() || (
+          isAdmin() || isEabayAdmin() || (
             isOwner(userId) &&
             (!('ownerId' in incoming()) || incoming().ownerId == userId) &&
             isSafeNonAdminPrivateDocCreate(incoming())
           )
         );
         allow update: if isValidId(userId) && isValidId(docId) && incoming() is map && (
-          isAdmin() || (
+          isAdmin() || isEabayAdmin() || (
             isOwner(userId) &&
             (!('ownerId' in incoming()) || incoming().ownerId == userId) &&
             isSafeNonAdminPrivateDocUpdate(incoming(), existing())
           )
         );
-        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+        allow delete: if isValidId(userId) && isValidId(docId) && (isAdmin() || isEabayAdmin());
       }
     }
 

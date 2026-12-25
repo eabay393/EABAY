@@ -714,7 +714,7 @@ export const AdminDashboard: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans">
+    <div className="flex flex-1 min-h-dvh lg:h-[calc(100dvh-42px)] bg-slate-50 overflow-x-clip lg:overflow-hidden font-sans">
       
       {/* Mobile Sidebar Overlay */}
       {isSidebarOpen && (
@@ -725,7 +725,7 @@ export const AdminDashboard: React.FC = () => {
       )}
 
       {/* Sidebar */}
-      <div className={`fixed inset-y-0 left-0 z-50 w-72 bg-[#0F172A] text-white flex flex-col transition-transform duration-300 lg:static lg:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+      <div className={`fixed inset-y-0 left-0 z-50 w-72 h-dvh lg:h-full bg-[#0F172A] text-white flex flex-col transition-transform duration-300 lg:static lg:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="p-6 border-b border-white/10 flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-black font-display tracking-tight text-white">EABAY Admin</h1>
@@ -764,7 +764,7 @@ export const AdminDashboard: React.FC = () => {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 lg:h-full lg:overflow-hidden">
         <header className="bg-white border-b border-slate-200 p-4 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <button onClick={() => setIsSidebarOpen(true)} className="lg:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-xl">
@@ -796,7 +796,7 @@ export const AdminDashboard: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto bg-slate-50 p-4 md:p-6 lg:p-8">
+        <main className="flex-1 min-w-0 min-h-0 lg:overflow-y-auto bg-slate-50 p-4 md:p-6 lg:p-8 pb-24 lg:pb-8">
           {renderContent()}
         </main>
       </div>

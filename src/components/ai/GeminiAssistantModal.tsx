@@ -19,17 +19,29 @@ export const GeminiAssistantModal: React.FC<{
   initialTopic?: string;
 }> = ({ isOpen, onClose, initialTopic }) => {
   const { language, setActiveTab } = useAppStore();
+  const isAmharic = language === 'am';
+  const greetingText = isAmharic 
+    ? 'ሰላም! እኔ የኢአባይ ጂሚኒ (Gemini) አጋዥ ነኝ። ዛሬ እንዴት ልረዳዎ እችላለሁ? ትክክለኛ የኢትዮጵያ እና የደቡብ አፍሪካ ምግቦችን ማግኘት፣ ስለ ትዕዛዞች መጠየቅ ወይም ስለ ክፍያ ዘዴዎች ማብራራት እችላለሁ!'
+    : `Hello! I am your EABAY AI Assistant powered by Google Gemini. How can I help you today? I can find authentic Ethiopian & South African dishes, answer questions about orders, recommend language teachers, or explain pre-launch direct transfer & Cash on Delivery checkout!`;
+
+  const defaultSuggestions = isAmharic ? [
+    'ከፍተኛ የኢትዮጵያ ምግቦችን ጠቁመኝ',
+    'ምን ዓይነት የደቡብ አፍሪካ ምግቦች ማዘዝ እችላለሁ?',
+    'የባንክ ዝውውር እና በቦታው ክፍያ እንዴት ይሰራል?',
+    'የአማርኛ ወይም የዙሉ አስተማሪ ለማግኘት እርዳኝ'
+  ] : [
+    'Recommend top Ethiopian dishes',
+    'What South African foods can I order?',
+    'How does Direct Bank Transfer & COD work?',
+    'Help me find an Amharic or Zulu teacher'
+  ];
+
   const [messages, setMessages] = useState<Message[]>([
     {
       role: 'assistant',
-      text: `Hello! I am your EABAY AI Assistant powered by Google Gemini (gemini-4-hydrogen). How can I help you today? I can find authentic Ethiopian & South African dishes, answer questions about orders, recommend language teachers, or explain pre-launch direct transfer & Cash on Delivery checkout!`,
+      text: greetingText,
       timestamp: Date.now(),
-      suggestions: [
-        'Recommend top Ethiopian dishes',
-        'What South African foods can I order?',
-        'How does Direct Bank Transfer & COD work?',
-        'Help me find an Amharic or Zulu teacher'
-      ]
+      suggestions: defaultSuggestions
     }
   ]);
   const [inputText, setInputText] = useState(initialTopic || '');
@@ -216,7 +228,7 @@ export const GeminiAssistantModal: React.FC<{
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Ask anything about food, teachers, payments, or orders..."
+              placeholder={isAmharic ? 'ስለ ምግብ፣ አስተማሪዎች፣ ክፍያዎች ወይም ትዕዛዞች ይጠይቁ...' : 'Ask anything about food, teachers, payments, or orders...'}
               className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-100/80 focus:bg-white rounded-2xl border border-slate-200 focus:border-emerald-500 focus:outline-hidden text-xs text-slate-900 transition-all"
             />
             <button
@@ -225,7 +237,7 @@ export const GeminiAssistantModal: React.FC<{
               className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Ask</span>
+              <span>{isAmharic ? 'ጠይቅ' : 'Ask'}</span>
             </button>
           </form>
           <div className="flex items-center justify-between mt-2 px-1 text-[10px] text-slate-400">

@@ -18,7 +18,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   onClose,
   initialConversationId
 }) => {
-  const { user, setActiveTab, setSelectedOrderId } = useAppStore();
+  const { user, setActiveTab, setSelectedOrderId, language } = useAppStore();
   const userId = user?.uid || 'current-user';
   const userName = user?.displayName || 'You';
 
@@ -26,6 +26,18 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const [activeConversationId, setActiveConversationId] = useState<string | null>(initialConversationId || null);
   const [inputText, setInputText] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const quickReplies = language === 'am' ? [
+    'ትዕዛዜ የት ደረሰ?',
+    'እባክዎ በደጅ በኩል ይተውት',
+    'አመሰግናለሁ!',
+    'እባክዎ ተጨማሪ መረቅ ይጨምሩ'
+  ] : [
+    'Where is my order?', 
+    'Please leave at the front gate', 
+    'Thank you very much!', 
+    'Extra sauce please'
+  ];
 
   const refreshConversations = () => {
     const list = chatService.getConversations(userId);
@@ -265,12 +277,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
 
               {/* Quick Reply Suggestions */}
               <div className="px-4 py-2 bg-white border-t border-slate-100 flex gap-2 overflow-x-auto scrollbar-none">
-                {[
-                  'Where is my order?', 
-                  'Please leave at the front gate', 
-                  'Thank you very much!', 
-                  'Extra sauce please'
-                ].map((canned, i) => (
+                {quickReplies.map((canned, i) => (
                   <button
                     key={i}
                     onClick={() => handleSendCanned(canned)}
@@ -288,7 +295,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                   type="text"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
-                  placeholder="Type a message..."
+                  placeholder={language === 'am' ? 'መልእክት ይጻፉ...' : 'Type a message...'}
                   className="flex-1 bg-slate-100 rounded-xl px-4 py-3 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <button

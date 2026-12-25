@@ -40,9 +40,13 @@ body.font-amharic, body.font-amharic * {
 
 html, body {
   -webkit-tap-highlight-color: transparent;
-  overscroll-behavior-y: none;
-  overflow-x: hidden;
-  max-width: 100vw;
+  overflow-x: clip;
+  overflow-y: auto;
+  height: auto;
+  min-height: 100%;
+  max-width: 100%;
+  overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .font-display {
@@ -59,8 +63,9 @@ button, input, select, textarea {
 }
 
 #root {
-  overflow-x: hidden;
-  max-width: 100vw;
+  overflow-x: clip;
+  min-height: 100dvh;
+  max-width: 100%;
 }
 
 /* Global RTL Support Engine */

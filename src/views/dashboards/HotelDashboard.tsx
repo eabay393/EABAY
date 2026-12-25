@@ -102,7 +102,7 @@ export const HotelDashboard: React.FC<HotelDashboardProps> = ({ onPreviewPublic 
   };
 
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden font-sans text-slate-900">
+    <div className="flex flex-1 min-h-dvh lg:h-[calc(100dvh-42px)] bg-slate-50 overflow-x-clip lg:overflow-hidden font-sans text-slate-900">
       {/* Desktop Left Navigation Sidebar */}
       <div className="hidden lg:flex w-72 shrink-0 h-full">
         <HotelSidebar
@@ -140,7 +140,7 @@ export const HotelDashboard: React.FC<HotelDashboardProps> = ({ onPreviewPublic 
       )}
 
       {/* Main Content Workspace */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 lg:h-full lg:overflow-hidden">
         {/* Top Navbar */}
         <header className="h-16 border-b border-slate-200/80 bg-white/95 backdrop-blur-md px-4 sm:px-8 flex items-center justify-between shrink-0 z-10">
           <div className="flex items-center gap-3">
@@ -195,7 +195,7 @@ export const HotelDashboard: React.FC<HotelDashboardProps> = ({ onPreviewPublic 
         </header>
 
         {/* Scrollable Workspace Body */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 min-w-0 min-h-0 lg:overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8">
           <div className="max-w-7xl mx-auto space-y-6">
             {/* Overview Section */}
             {activeSection === 'overview' && (

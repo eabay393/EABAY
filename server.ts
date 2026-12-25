@@ -1400,7 +1400,8 @@ Key Capabilities of EABAY:
 - EABAY School (Teacher discovery & language tutoring in Amharic, Oromo, Tigrinya, English, Zulu, Xhosa, Afrikaans).
 - EABAY Pre-Launch Checkout: Direct Bank Transfer, Mobile Money Proof Upload, and Cash on Delivery (online payment gateways are intentionally skipped for pre-launch).
 - Official WhatsApp support channel: @eabay12.
-User Language: ${userLanguage}. Respond concisely and helpfully.`;
+User Language Code: ${userLanguage}. 
+CRITICAL LANGUAGE INSTRUCTION: You MUST reply 100% in the language corresponding to User Language Code "${userLanguage}" (if "${userLanguage}" is "am", reply strictly in Amharic / አማርኛ; if "zu", reply in isiZulu; etc.). Do not reply in English unless the user's message is explicitly in English.`;
 
       const recentHistory = Array.isArray(history)
         ? history
@@ -1851,21 +1852,41 @@ Return a structured response in plain JSON without markdown formatting:
         let bytes: Buffer | null = null;
 
         if (contentType.startsWith('multipart/form-data')) {
-          if (!Buffer.isBuffer(req.body)) {
-            return res.status(400).json({ error: 'Malformed multipart upload body.' });
+          if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+            return res.status(400).json({
+              success: false,
+              errorCode: 'INVALID_MULTIPART',
+              error: 'Malformed or empty multipart upload body.',
+            });
           }
-          const webReq = new Request('http://localhost/api/storage/upload', {
-            method: 'POST',
-            headers: { 'content-type': String(req.headers['content-type']) },
-            body: new Uint8Array(req.body),
-          });
-          const formData = await webReq.formData();
+          let formData: FormData;
+          try {
+            const webReq = new Request('http://localhost/api/storage/upload', {
+              method: 'POST',
+              headers: { 'content-type': String(req.headers['content-type']) },
+              body: new Uint8Array(req.body),
+            });
+            formData = await webReq.formData();
+          } catch {
+            return res.status(400).json({
+              success: false,
+              errorCode: 'INVALID_MULTIPART',
+              error: 'Could not read uploaded form data. Please try selecting the file again.',
+            });
+          }
           const uploadedEntry = formData.get('file');
           if (!uploadedEntry || typeof uploadedEntry === 'string') {
-            return res.status(400).json({ error: 'Multipart form field "file" is required.' });
+            return res.status(400).json({
+              success: false,
+              errorCode: 'MISSING_FILE',
+              error: 'Multipart form field "file" is required.',
+            });
           }
           filename = String(formData.get('filename') || uploadedEntry.name || 'upload');
           mimeType = uploadedEntry.type || String(formData.get('mimeType') || '');
+          if (mimeType.trim().toLowerCase() === 'image/jpg' || mimeType.trim().toLowerCase() === 'image/pjpeg') {
+            mimeType = 'image/jpeg';
+          }
           bucketOrFolder = String(formData.get('bucket') || formData.get('folder') || 'application-media');
           const rawEntityId = formData.get('entityId');
           entityId = rawEntityId ? String(rawEntityId) : undefined;
@@ -2634,6 +2655,28 @@ Return a structured response in plain JSON without markdown formatting:
         error: err?.message || 'FCM HTTP v1 request failed',
       });
     }
+  });
+
+  // Never let unknown /api/* requests or body-parser errors fall through to HTML SPA responses
+  app.use('/api', (req, res) => {
+    return res.status(404).json({
+      success: false,
+      errorCode: 'API_NOT_FOUND',
+      error: `API route not found: ${req.method} ${req.path}`,
+    });
+  });
+
+  app.use('/api', (err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    const status = Number(err?.status || err?.statusCode) || 500;
+    const isTooLarge = err?.type === 'entity.too.large' || status === 413;
+    return res.status(isTooLarge ? 413 : status).json({
+      success: false,
+      errorCode: isTooLarge ? 'FILE_TOO_LARGE' : 'API_ERROR',
+      error: isTooLarge
+        ? 'Uploaded file exceeds the 16 MB server limit.'
+        : err?.message || 'Unexpected server error.',
+    });
   });
 
   // Serve the frontend

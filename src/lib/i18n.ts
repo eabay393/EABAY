@@ -59,6 +59,72 @@ export const interpolate = (text: string, vars?: Record<string, string | number 
   });
 };
 
+const AMHARIC_FALLBACK_MAP: Record<string, string> = {
+  'Search': 'ፈልግ',
+  'Filter': 'አጣራ',
+  'All': 'ሁሉም',
+  'Loading...': 'በመጫን ላይ...',
+  'Save': 'አስቀምጥ',
+  'Cancel': 'ይቅር',
+  'Delete': 'ሰርዝ',
+  'Edit': 'አስተካክል',
+  'View': 'እይ',
+  'Back': 'ተመለስ',
+  'Close': 'ዝጋ',
+  'Submit': 'አስገባ',
+  'Confirm': 'አረጋግጥ',
+  'Success': 'ተሳክቷል',
+  'Error': 'ስህተት',
+  'Home': 'ቤት',
+  'Restaurants': 'ምግብ ቤቶች',
+  'Groceries': 'ሸቀጣሸቀጥ',
+  'Hotels': 'ሆቴሎች',
+  'Jobs': 'ስራዎች',
+  'Services': 'አገልግሎቶች',
+  'Packages': 'ፓኬጆች',
+  'Printing': 'ህትመት',
+  'Wallet': 'ዋሌት',
+  'Account': 'አካውንት',
+  'Cart': 'ቅርጫት',
+  'Orders': 'ትዕዛዞች',
+  'Sign In': 'ይግቡ',
+  'Sign Out': 'ውጣ',
+  'Delivery': 'ማድረስ',
+  'Pickup': 'መውሰድ',
+  'Total': 'ጠቅላላ ድምር',
+  'Subtotal': 'ንዑስ ድምር',
+  'Delivery Fee': 'የማድረሻ ክፍያ',
+  'Platform Fee': 'የፕላትፎርም ክፍያ',
+  'Checkout': 'ክፍያ ፈጽም',
+  'Place Order': 'ትዕዛዝ አስገባ',
+  'Track Order': 'ትዕዛዝ ተከታተል',
+  'Settings': 'ቅንብሮች',
+  'Profile': 'መገለጫ',
+  'Language': 'ቋንቋ',
+  'Country': 'ሀገር',
+  'Region': 'ክልል',
+  'City': 'ከተማ',
+  'Address': 'አድራሻ',
+  'Description': 'መግለጫ',
+  'Category': 'ምድብ',
+  'Price': 'ዋጋ',
+  'Quantity': 'ብዛት',
+  'Status': 'ሁኔታ',
+  'Active': 'ንቁ',
+  'Pending': 'በመጠባበቅ ላይ',
+  'Approved': 'ጸድቋል',
+  'Rejected': 'ውድቅ ተደርጓል',
+  'Completed': 'ተጠናቋል',
+  'Cancelled': 'ተሰርዟል',
+  'View All': 'ሁሉንም እይ',
+  'Order Now': 'አሁን እዘዝ',
+  'Add to Cart': 'ወደ ቅርጫት ጨምር',
+  'Buy Now': 'አሁን ግዛ',
+  'Search restaurants, food, shops...': 'ምግብ ቤቶች፣ ምግብ፣ ሱቆች ይፈልጉ...',
+  'No records found': 'ምንም መረጃ አልተገኘም',
+  'Your basket is empty': 'ቅርጫትዎ ባዶ ነው',
+};
+
 export const translate = (
   key: string,
   targetLang: string = DEFAULT_LANGUAGE,
@@ -69,6 +135,9 @@ export const translate = (
     const enDictionary = loadedDictionaries[DEFAULT_LANGUAGE] || {};
 
     let text = dictionary[key];
+    if (!text && targetLang === 'am' && AMHARIC_FALLBACK_MAP[key]) {
+      text = AMHARIC_FALLBACK_MAP[key];
+    }
     if (!text) {
       // Record missing key in target language for diagnostics
       if (targetLang !== DEFAULT_LANGUAGE) {
@@ -83,7 +152,7 @@ export const translate = (
       
       // 2. Fallback option or formatted key
       if (!text) {
-        text = options?.fallback || key.split('.').pop() || key;
+        text = options?.fallback || (targetLang === 'am' && AMHARIC_FALLBACK_MAP[key]) || key.split('.').pop() || key;
       }
     }
 

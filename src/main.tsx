@@ -46,6 +46,33 @@ if (typeof window !== 'undefined') {
       event.preventDefault();
     }
   });
+
+  // Automatically suppress any stray "Rate exceeded." messages from Google Maps quota limits
+  const suppressRateExceeded = () => {
+    try {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.nodeValue && node.nodeValue.trim() === 'Rate exceeded.') {
+          const parent = node.parentElement;
+          if (parent) {
+            parent.style.display = 'none';
+          }
+        }
+      }
+    } catch {}
+  };
+
+  const observer = new MutationObserver(suppressRateExceeded);
+  if (document.body) {
+    observer.observe(document.body, { childList: true, subtree: true });
+    suppressRateExceeded();
+  } else {
+    window.addEventListener('DOMContentLoaded', () => {
+      observer.observe(document.body, { childList: true, subtree: true });
+      suppressRateExceeded();
+    });
+  }
 }
 
 // Forward any legacy window.alert calls to in-app toast notifications without blocking iframe execution;

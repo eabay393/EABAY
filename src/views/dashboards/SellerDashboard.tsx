@@ -155,7 +155,7 @@ export const SellerDashboard: React.FC = () => {
   }
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-slate-50">
+    <div className="flex-1 min-h-dvh lg:h-[calc(100dvh-42px)] w-full flex overflow-x-clip lg:overflow-hidden bg-slate-50">
       
       {/* Desktop Persistent Sidebar */}
       <div className="hidden lg:block h-full">
@@ -201,7 +201,7 @@ export const SellerDashboard: React.FC = () => {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 lg:h-full lg:overflow-hidden">
         
         {/* Top Navbar */}
         <header className="h-16 px-4 sm:px-6 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 z-10">
@@ -274,7 +274,7 @@ export const SellerDashboard: React.FC = () => {
         </header>
 
         {/* Dynamic Section Scrollable Stage */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 min-w-0 min-h-0 lg:overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8">
           <div className="max-w-6xl mx-auto space-y-6">
             {!isApproved && (
               <div className={`p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
