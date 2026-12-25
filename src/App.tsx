@@ -37,7 +37,7 @@ const FoodView = lazy(() => import('./views/FoodView').then((m) => ({ default: m
 const RestaurantDetailsView = lazy(() => import('./views/RestaurantDetailsView').then((m) => ({ default: m.RestaurantDetailsView })));
 const CartView = lazy(() => import('./views/CartView').then((m) => ({ default: m.CartView })));
 const CheckoutView = lazyWithRetry(() => import('./views/CheckoutView').then((m) => ({ default: m.CheckoutView })));
-const OrderFlowView = lazy(() => import('./views/OrderFlowView').then((m) => ({ default: m.OrderFlowView })));
+const OrderFlowView = lazyWithRetry(() => import('./views/OrderFlowView').then((m) => ({ default: m.OrderFlowView })));
 const OrdersView = lazy(() => import('./views/OrdersView').then((m) => ({ default: m.OrdersView })));
 const ShopView = lazy(() => import('./views/ShopView').then((m) => ({ default: m.ShopView })));
 const CourierView = lazy(() => import('./views/CourierView').then((m) => ({ default: m.CourierView })));

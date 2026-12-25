@@ -172,7 +172,7 @@ export const GeminiAssistantModal: React.FC<{
                 msg.role === 'user'
                   ? 'bg-emerald-600 text-white rounded-tr-none shadow-xs'
                   : 'bg-white text-slate-800 rounded-tl-none border border-slate-200/80 shadow-xs'
-              }`}>
+              }`} style={{ fontFamily: 'Noto Sans Ethiopic, Plus Jakarta Sans, sans-serif' }}>
                 <p className="whitespace-pre-line">{msg.text}</p>
                 
                 {/* Suggestions Pills */}
